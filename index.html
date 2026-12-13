@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
+  <meta name="theme-color" content="#071024"/>
+  <title>KL RIFT • Saloma Lane</title>
+  <link rel="icon" href="/art/heroes0.png"/>
+  <link rel="preload" href="/fonts/chakrapetch.ttf" as="font" type="font/ttf" crossorigin/>
+</head>
+<body>
+  <main id="game">
+    <canvas id="world" aria-hidden="true"></canvas>
+    <canvas id="arena" width="1376" height="768" aria-label="Saloma Lane battle arena"></canvas>
+    <div id="hud">
+      <div id="logo" aria-label="KL Rift Saloma Lane"></div>
+      <div id="score"></div>
+      <div id="top"></div>
+      <div id="commands"></div>
+      <div id="console"></div>
+      <div id="mapCase" class="metal"><canvas id="map" width="208" height="144" aria-label="Live minimap"></canvas></div>
+      <div id="channel"></div>
+      <div id="notice" role="status"></div>
+      <div id="tip"></div>
+      <div id="overlay" hidden></div>
+    </div>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
