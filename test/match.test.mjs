@@ -29,6 +29,35 @@ function tick(game, frames) {
   for (let i = 0; i < frames; i++) game.step(1 / 60)
 }
 
+test('rivals spend real gold on role items and respect the four slot limit', () => {
+  for (const [hero, item, change] of [[0,3,20],[1,2,80]]) {
+    const g = match(hero)
+    g.started = true
+    tick(g, 2)
+    assert.deepEqual(g.rival.inventory, [0,1,item])
+    assert.equal(Math.floor(g.rival.gold), change)
+    g.rival.gold = 1000
+    tick(g, 3)
+    assert.equal(g.rival.inventory.length, 4)
+    assert.equal(Math.floor(g.rival.gold), hero === 0 ? 580 : 750)
+  }
+})
+
+test('a retreating rival can Flash through an incoming wave only off cooldown', () => {
+  for (const ready of [true,false]) {
+    const g = match()
+    g.started = true
+    const r = g.rival
+    r.hp = 200
+    r.cds[4] = ready ? 0 : 8
+    const front = r.x - 95
+    g.waves.push({from:g.player,x:front,sign:1,hit:new Set(),distance:310})
+    tick(g, 1)
+    assert.equal(r.x < front-63, ready)
+    if (ready) assert.ok(r.cds[4] > 29)
+  }
+})
+
 test('one beat rallies only nearby allies and renews at each wave', () => {
   const g = match()
   const group = g.rallyTargets()
@@ -291,7 +320,7 @@ test('a missing bridge or lost context triggers recovery, with readback only on 
   assert.throws(() => checkWebGL(gl, false), /Lost/)
 })
 
-test('Zara can clear the wave and counter, but Haziq hits back and retreats before the finisher', () => {
+test('Zara can clear and counter, but Haziq hits back and escapes the delayed finisher', () => {
   const g = match()
   g.buy(0)
   g.buy(0)
@@ -317,7 +346,20 @@ test('Zara can clear the wave and counter, but Haziq hits back and retreats befo
   assert.ok(g.player.hp < g.player.maxHP - 200)
   assert.ok(g.rival.retreat)
   g.use(g.player, 3, aim)
-  tick(g, 58)
+  tick(g, 130)
+  assert.ok(g.rival.hp > 0 && g.rival.cds[1] > 0)
+  assert.equal(g.player.kills, 0)
+  assert.equal(g.player.deaths, 0)
+})
+
+test('timing the wave while both escape abilities are down earns a finisher', () => {
+  const g = match()
+  g.elapsed = 10
+  g.rival.hp = 120
+  g.rival.cds[1] = g.rival.cds[4] = 8
+  g.rival.x = 10
+  g.use(g.player, 3, aim)
+  for (let frame=0; frame<110 && !g.rival.dead; frame++) tick(g, 1)
   assert.equal(g.player.kills, 1)
   assert.ok(g.effects.some(e => e.kind === 'finish'))
   assert.equal(g.player.deaths, 0)

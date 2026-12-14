@@ -215,14 +215,16 @@ export class Match {
     this.sound.play('gold')
   }
   buy(index:number){
-    const p=this.player
+    this.purchase(this.player,index)
+  }
+  private purchase(p:Unit,index:number){
     if(p.inventory.length>=4||p.gold<items[index].price) return
     p.gold-=items[index].price
     p.inventory.push(index)
     const max=p.maxHP
     p.stats()
     if(!p.dead)p.hp+=p.maxHP-max
-    this.sound.play('gold')
+    if(p===this.player)this.sound.play('gold')
   }
   sell(i:number){
     const p=this.player
@@ -457,9 +459,27 @@ export class Match {
   }
   private bot(u:Unit,dt:number,targets:Unit[]){
     const p=this.player, tower=this.tower(1)
-    if(u.hp<u.maxHP*.19)u.retreat=true
+    if(u.inventory.length===2)this.purchase(u,u.hero===1?3:2)
+    else if(u.inventory.length===3)this.purchase(u,u.hero===1?2:1)
+    if(u.hp<u.maxHP*.29)u.retreat=true
     if(u.hp>u.maxHP*.82)u.retreat=false
-    if(u.retreat){this.move(u,{x:end,y:0},dt);return}
+    // Flash through the advancing front, not along its path. Keep a reaction
+    // window and respect both the normal cooldown and committed actions.
+    const danger=!u.cds[4]&&this.waves.find(w=>{
+      const gap=(u.x-w.x)*w.sign
+      return w.from===p&&!w.hit.has(u)&&w.distance>80&&gap>42+u.radius&&gap<112
+    })
+    if(danger){
+      this.use(u,4,{x:u.x-182*danger.sign,y:u.y})
+      return
+    }
+    if(u.retreat){
+      const home={x:end,y:0}
+      if(u.hero===1&&dist(p,u)<260&&u.x<end-120&&(u.recast>0||(!u.cds[1]&&u.mp>=u.spells[1].mana))){
+        this.use(u,1,home)
+      }else this.move(u,home,dt)
+      return
+    }
     const priority=targets.find(e=>e===p&&dist(p,u)<153)
     const enemy=priority||targets[0]
     if(!enemy)return
