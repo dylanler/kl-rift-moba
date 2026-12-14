@@ -21,15 +21,17 @@ const smash={range:238,trail:58,radius:0}
 const slam={range:158,trail:0,radius:115}
 const cataclysm={range:0,trail:0,radius:214}
 const openingWave=11, waveInterval=13
+export const ultimateUnlock=8
 export class Unit implements Point {
   hp=0; maxHP=0; mp=0; maxMP=0; ad=0; ap=0; armor=0; mr=0; as=1; ms=0; range=0
   regen=0; mpRegen=0
+  nextNumber=0
   hero=0; lvl=1; xp=0; gold=500; inventory:number[]=[]
   kills=0; deaths=0; assists=0; cs=0; streak=0
   cds=Array<number>(6).fill(0)
   cast?:Cast; dash?:Dash
   target?:Unit; force?:Unit; walk?:Point; focus?:Unit
-  stun=0; haste=0; shield=0; shieldTime=0; recast=0; invincible=0; rally=0
+  stun=0; resolve=0; haste=0; shield=0; shieldTime=0; recast=0; invincible=0; rally=0
   atk=0; lastHit=0; hurt=0; respawn=0; pose=0; moving=false; retreat=false; face:number; aggro=0; id=0
   constructor(public kind:Kind, public team:Team, public x:number,public y:number, hero=0) {
     this.face=team
@@ -73,6 +75,25 @@ export class Unit implements Point {
 }
 const point = (p:Point):Point=>({x:p.x,y:p.y})
 const limit = (p:Point):Point=>({x:clamp(p.x,-end-45,end+45),y:clamp(p.y,-bound,bound)})
+export function footprint(u:Unit,id:number,aim:Point){
+  const n=dir(u,aim,u.team)
+  const landing=(range:number)=>limit(offset(u,n,Math.min(range,Math.max(18,dist(u,aim)))))
+  if(id===5)return {target:point(u),radius:45,trail:0}
+  if(id===4)return {target:landing(182),radius:24,trail:0}
+  if(id===1){
+    if(u.hero===1)return {target:landing(113),radius:24,trail:0}
+    return {target:point(u),radius:u.hero===0?140:48,trail:0}
+  }
+  if(u.hero===0){
+    if(id===2)return {target:landing(150),radius:24,trail:0}
+    if(id===3)return {target:{x:u.x+700*(Math.sign(n.x)||u.team),y:u.y},radius:0,trail:bound}
+    return {target:offset(u,n,430),radius:0,trail:29}
+  }
+  const skills=u.hero===2?[smash,null,slam,cataclysm]:[slash,null,drift,crash]
+  const {range,radius,trail}=skills[id]!
+  const target=id===0?offset(u,n,range):landing(range)
+  return {target,radius,trail}
+}
 export class Match {
   player:Unit; rival:Unit
   units:Unit[]=[]; shots:Shot[]=[]; effects:FX[]=[]; waves:Wave[]=[]
@@ -83,7 +104,7 @@ export class Match {
   threat?:Threat
   private queued?:{id:number; target:Point; until:number}
   private bufferedCounter=false
-  private rewardBurst?:{effect:FX; amount:number}
+  private rewardBurst?:{effect:FX; amount:number; tick:number}
   notice=''; noticeColor=gold; noticeTime=0; shake=0; private sequence=0
   constructor(hero:number,public sound:Sound){
     this.player=this.add(new Unit('hero',1,-207,4,hero))
@@ -106,6 +127,7 @@ export class Match {
     }
   }
   tower(side:Team){return this.units.find(u=>u.kind==='tower'&&u.team===side)!}
+  get ultimateWait(){return Math.max(0,Math.round((ultimateUnlock-this.elapsed)*1000)/1000)}
   get waveProgress(){
     const interval=this.nextWave===openingWave?openingWave:waveInterval
     return 1-(this.nextWave-this.elapsed)/interval
@@ -150,7 +172,7 @@ export class Match {
       this.message('BALAS!  •  Counter',gold,1.15)
       this.sound.play('counter')
       this.sound.payoff()
-      this.damage(p,r,105+12*p.lvl,true,1)
+      this.damage(p,r,65+8*p.lvl,true,.45)
       return
     }
     const allies=this.rallyTargets()
@@ -182,13 +204,14 @@ export class Match {
   }
   private showReward(u:Unit,reward:number){
     // One coin sound and one total when a piercing skill clears an entire wave.
-    if(this.rewardBurst?.effect.age===0){
+    if(this.rewardBurst?.tick===this.tick){
       this.rewardBurst.amount+=reward
       this.rewardBurst.effect.label='+RM '+this.rewardBurst.amount
       return
     }
     const effect=this.fx('hit',u,gold,125,1.12,u,'+RM '+reward)
-    this.rewardBurst={effect,amount:reward}
+    effect.age=-.26
+    this.rewardBurst={effect,amount:reward,tick:this.tick}
     this.sound.play('gold')
   }
   buy(index:number){
@@ -230,18 +253,23 @@ export class Match {
   use(u:Unit,i:number,target:Point){
     if(u.dead||this.winner)return
     const player=u===this.player, skill=u.spells[i]
+    const unlock=i===3?this.ultimateWait:0
+    if(unlock>bufferTime){
+      if(player)this.message('Ultimate in '+Math.ceil(unlock)+'s',gold,.7)
+      return
+    }
     if(u.cast?.id===6)u.cast=undefined
     const again=i===1&&u.recast>0
     // Keep only the last intent, with the cursor position at key-down.
     if(player){
       this.queued=undefined
-      const wait=Math.max(u.stun,u.dash?.time||0,u.cast?.time||0,again?0:u.cds[i])
+      const wait=Math.max(unlock,u.stun,u.dash?.time||0,u.cast?.time||0,again?0:u.cds[i])
       if(wait>0&&wait<=bufferTime&&(again||u.mp>=skill.mana)){
         this.queued={id:i,target:point(target),until:this.elapsed+bufferTime+1/60}
         return
       }
     }
-    if(u.stun>0||u.dash||u.cast)return
+    if(unlock||u.stun>0||u.dash||u.cast)return
     if(!again&&(u.cds[i]>0||u.mp<skill.mana)){
       if(player)this.message(u.cds[i]>0?'On cooldown':'Need more mana',cyan,.72)
       return
@@ -250,10 +278,11 @@ export class Match {
     if(!again){u.mp-=skill.mana;u.cds[i]=skill.cd}
     if(i!==5)u.face=target.x+target.y>u.x+u.y?1:-1
     u.pose=.22
-    const n=dir(u,target,u.team), dest=(range:number)=>limit(offset(u,n,Math.min(range,Math.max(18,dist(u,target)))))
-    const dash=(range:number,time:number)=>{
+    const n=dir(u,target,u.team)
+    const shape=footprint(u,i,target)
+    const dash=(time:number)=>{
       u.walk=undefined;u.force=undefined
-      u.dash={dest:dest(range),time,duration:time,id:i,hit:new Set()}
+      u.dash={dest:shape.target,time,duration:time,id:i,hit:new Set()}
     }
     if(i===5){
       u.haste=5;this.fx('ring',u,cyan,60,.45); this.sound.play('blink');return
@@ -261,23 +290,23 @@ export class Match {
     if(i===4||(u.hero===0&&i===2)||(u.hero===1&&i===1)){
       if(i===2)u.haste=2.5
       if(i===1)u.recast=again?0:3
-      this.blink(u,dest(i===4?182:i===1?113:150),skill.color)
+      this.blink(u,shape.target,skill.color)
       return
     }
     if(i===3){this.shake=4;this.sound.play('ult')}
     else this.sound.play(i===1?'nova':'cast')
     if(u.hero===0){
-      if(i===0)u.cast={id:i,target:offset(u,n,430),time:.45,total:.45}
-      if(i===1)this.area(u,140,110+u.ap*.7,1.5,'foam',cyan)
+      if(i===0)u.cast={id:i,target:shape.target,time:.45,total:.45}
+      if(i===1)this.area(u,shape.radius,110+u.ap*.7,1.5,'foam',cyan)
       if(i===3)this.waves.push({from:u,x:u.x,sign:Math.sign(n.x)||u.team,hit:new Set(),distance:0})
     } else if(u.hero===1){
       if(i===0)this.line(u,n,slash.range,slash.trail,95+u.ad*1.35,'slash',red)
-      if(i===2){dash(drift.range,.24);u.haste=2}
-      if(i===3){dash(crash.range,.37);u.invincible=.42}
+      if(i===2){dash(.24);u.haste=2}
+      if(i===3){dash(.37);u.invincible=.42}
     } else {
       if(i===0)this.line(u,n,smash.range,smash.trail,90+u.ad*1.3,'crack','#ff9829')
       if(i===1){u.shieldTime=4;u.shield=280;this.fx('ring',u,green,80,.48)}
-      if(i===2)dash(slam.range,.3)
+      if(i===2)dash(.3)
       if(i===3)this.area(u,cataclysm.radius,300+u.ad*1.6,2,'crack','#c7ff3d')
     }
   }
@@ -311,7 +340,16 @@ export class Match {
       u.shield-=absorb;val-=absorb
       if(u.champ&&reflect&&!spell&&!from.building)this.damage(u,from,raw*.35,true,0,false)
     }
-    if(!u.building)u.stun=Math.max(u.stun,stun)
+    if(!u.building&&stun>0){
+      // Repeated CC cannot extend an active stun. Give both heroes a short
+      // recovery window where only a brief stagger can land.
+      if(u.champ&&u.resolve>0){
+        if(!u.stun)u.stun=Math.min(stun,.3)
+      }else{
+        u.stun=Math.max(u.stun,stun)
+        if(u.champ)u.resolve=u.stun+2.5
+      }
+    }
     if(u===this.rival&&u.stun>0)this.cancelThreat()
     if(u.cast&&(u.cast.id===6||u.stun>0)){
       if(u===this.player)this.message('Interrupted',red,.8)
@@ -322,7 +360,15 @@ export class Match {
     if(u.champ&&from.champ)from.aggro=2.3
     if(val>0&&(from.champ||from.building||u.building)){
       const at=u.champ?{x:u.x-32*u.team,y:u.y-32*u.team}:u
-      this.fx('hit',at,u.team===1?red:spell?gold:'#fff9ee',u.building?103:u.champ?67:49,.72,u,String(val))
+      const number=this.fx('hit',at,u.team===1?red:spell?gold:'#fff9ee',u.building?103:u.champ?67:49,.72,u,String(val))
+      number.age=-clamp(u.nextNumber-this.elapsed,0,.36)
+      if(number.age<0){
+        // Step overlapping values outwards, away from the champion's face.
+        const shift=20*Math.ceil(-number.age/.18)*u.team
+        number.p.x-=shift
+        number.p.y-=shift
+      }
+      u.nextNumber=this.elapsed-number.age+.18
     }
     this.fx('burst',u,spell?gold:tint(from.team),18,.24)
     if(!u.dead) {if(from.champ||u.champ)this.sound.play('hit');return}
@@ -405,11 +451,8 @@ export class Match {
     const total=id===3?1.16:.86
     const n=dir(u,enemy,u.team)
     // Lock aim now. Dashes end at the indicated landing point even if the target moves.
-    const skills=u.hero===2?[smash,null,slam,cataclysm]:[slash,null,drift,crash]
-    const {range,radius,trail}=skills[id]!
-    const target=id===0?offset(u,n,range):limit(offset(u,n,Math.min(dist(u,enemy),range)))
     u.face=n.x+n.y>0?1:-1
-    this.threat={id,target,time:total,total,radius,trail}
+    this.threat={id,...footprint(u,id,enemy),time:total,total}
     this.sound.play('warning')
   }
   private bot(u:Unit,dt:number,targets:Unit[]){
@@ -426,7 +469,7 @@ export class Match {
       this.move(u,{x:100,y:5},dt);return
     }
     if(this.elapsed>=this.nextAI&&gap<220&&!enemy.building){
-      const choice=[...(this.elapsed>14&&enemy.champ&&gap<163?[3]:[]),...(gap<140?[0]:[]),...(gap>90?[2]:[]),...(u.hero===2?[1]:[])]
+      const choice=[...(!this.ultimateWait&&enemy.champ&&gap<163?[3]:[]),...(gap<140?[0]:[]),...(gap>90?[2]:[]),...(u.hero===2?[1]:[])]
       const spell=choice.find(i=>u.cds[i]<=0&&u.mp>=u.spells[i].mana)
       if(spell!==undefined){
         if(spell===1)this.use(u,spell,enemy)
@@ -443,13 +486,13 @@ export class Match {
     if(u.dead){
       if(u.champ&&(u.respawn-=dt)<=0){
         u.hp=u.maxHP;u.mp=u.maxMP;u.x=-u.team*(end-65);u.y=0;u.invincible=2
-        u.stun=u.shield=u.recast=u.aggro=u.haste=0;u.cds.fill(0);u.retreat=false
+        u.stun=u.resolve=u.shield=u.recast=u.aggro=u.haste=0;u.cds.fill(0);u.retreat=false
         if(u===this.player)this.beat=true
         this.fx('level',u,cyan,70,1)
       }
       return
     }
-    for(const k of ['atk','hurt','haste','shieldTime','stun','invincible','recast','pose','lastHit','aggro','rally'] as const)if(u[k]>0)u[k]=Math.max(0,u[k]-dt)
+    for(const k of ['atk','hurt','haste','shieldTime','stun','resolve','invincible','recast','pose','lastHit','aggro','rally'] as const)if(u[k]>0)u[k]=Math.max(0,u[k]-dt)
     if(u.shieldTime<=0)u.shield=0
     if(u.champ){
       const base=u.x*u.team< -end+120
@@ -509,7 +552,7 @@ export class Match {
       if(u.force?.dead)u.force=undefined
       if(this.input.size){
         const key=(a:string,b:string)=>Number(this.input.has(a)||this.input.has(b))
-        const dx=key('d','arrowright')-key('a','arrowleft'),dy=key('s','arrowdown')-key('w','arrowup')
+        const dx=key('l','arrowright')-key('j','arrowleft'),dy=key('k','arrowdown')-key('i','arrowup')
         u.walk=u.force=undefined
         if(dx||dy)this.move(u,{x:u.x+80*(dx-dy),y:u.y+80*(dx+dy)},dt)
         return
@@ -574,7 +617,8 @@ export class Match {
     const queued=this.queued, p=this.player
     if(queued){
       if(this.elapsed>queued.until)this.queued=undefined
-      else if(!p.cast&&!p.dash&&!p.stun&&(!p.cds[queued.id]||(queued.id===1&&p.recast>0)))this.use(p,queued.id,queued.target)
+      else if(!p.cast&&!p.dash&&!p.stun&&(queued.id!==3||!this.ultimateWait)&&
+        (!p.cds[queued.id]||(queued.id===1&&p.recast>0)))this.use(p,queued.id,queued.target)
     }
     this.effects=this.effects.filter(e=>(e.age+=dt)<e.duration)
   }

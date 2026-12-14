@@ -15,6 +15,7 @@ export class Sound {
   private rewarded=false
   private tracks=new Map<Track,Promise<AudioBuffer|null>>()
   private score?:AudioBufferSourceNode
+  private scoreGain?:GainNode
   private voice?:AudioBufferSourceNode
   private speech=Promise.resolve()
   private effectsBus(){
@@ -37,15 +38,22 @@ export class Sound {
   private source(buffer:AudioBuffer,volume:number,loop=false){
     const c=this.ctx!, source=c.createBufferSource(), gain=c.createGain()
     gain.gain.value=volume
+    if(loop)this.scoreGain=gain
     source.buffer=buffer;source.loop=loop
     source.connect(gain).connect(this.main!)
     source.start()
     return source
   }
+  private duck(speaking:boolean){
+    if(!this.ctx)return
+    const time=this.ctx.currentTime, fade=speaking?.035:.22
+    this.scoreGain?.gain.setTargetAtTime(speaking?.12:.17,time,fade)
+    this.effects?.gain.setTargetAtTime(speaking?.32:.4,time,fade)
+  }
   private async playScore(){
     const round=this.round
     const buffer=await this.load('score')
-    if(buffer&&round===this.round&&this.active&&!this.score)this.score=this.source(buffer,.17,true)
+    if(buffer&&round===this.round&&this.active&&!this.score)this.score=this.source(buffer,this.voice?.12:.17,true)
   }
   private say(track:'intro'|'payoff'){
     const version=this.voiceVersion
@@ -53,9 +61,13 @@ export class Sound {
     this.speech=this.speech.then(async()=>{
       const clip=await buffer
       if(!clip||version!==this.voiceVersion||this.muted||!this.active)return
-      const source=this.voice=this.source(clip,.82)
+      const source=this.voice=this.source(clip,.43)
+      this.duck(true)
       await new Promise<void>(resolve=>{source.onended=()=>resolve()})
-      if(this.voice===source)this.voice=undefined
+      if(this.voice===source){
+        this.voice=undefined
+        this.duck(false)
+      }
     })
   }
   start(){
@@ -75,6 +87,7 @@ export class Sound {
     this.voiceVersion++
     this.voice?.stop()
     this.voice=undefined
+    this.duck(false)
     this.speech=Promise.resolve()
   }
   finish(){
@@ -83,6 +96,7 @@ export class Sound {
     this.cancelVoice()
     this.score?.stop()
     this.score=undefined
+    this.scoreGain=undefined
   }
   reset(){
     this.finish()

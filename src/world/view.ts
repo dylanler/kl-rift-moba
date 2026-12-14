@@ -6,6 +6,7 @@ import {river} from './river'
 import {lane} from './lane'
 import {market} from './market'
 import {Units} from './units'
+import {checkWebGL} from './frame'
 
 export class World {
   private lighting:Lighting
@@ -13,6 +14,7 @@ export class World {
   private river:ReturnType<typeof river>
   private market:ReturnType<typeof market>
   private units:Units
+  private firstFrame=true
   constructor(target:HTMLCanvasElement){
     this.lighting=new Lighting(target)
     const {scene}=this.lighting
@@ -35,5 +37,7 @@ export class World {
     this.market(t)
     this.units.draw(g,dt)
     this.lighting.render(lens,focus)
+    checkWebGL(this.lighting.renderer.getContext(),this.firstFrame)
+    this.firstFrame=false
   }
 }

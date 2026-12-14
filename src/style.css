@@ -73,7 +73,10 @@ svg,img,canvas{display:block;flex:none}
 .mana{position:absolute;right:2px;bottom:1px;font-size:12px;color:#dbf8ff;text-shadow:1px 1px 1px #000,-1px -1px 1px #000,1px -1px 1px #000,-1px 1px 1px #000}
 .cool{position:absolute;inset:0;display:grid;align-items:center;background:#030814bc;font-size:23px}
 .cool:empty{display:none}
-.ability.free{box-shadow:0 0 12px var(--cyan)}
+.ability{touch-action:none;-webkit-touch-callout:none}
+.ability.free,.ability.aiming{box-shadow:0 0 12px var(--cyan)}
+.ability.aiming{outline:3px solid var(--cyan)}
+.ability.locked .cool{color:#ffe19b;background:#0b1125c9}
 .meter{position:relative;height:17px;border:1px solid #567881;outline:1px solid #030814;display:flex;align-items:center;justify-content:center;font-size:13px;letter-spacing:.5px;text-shadow:1px 1px 1px #031016,0 -1px #031016,-1px 0 #031016;background:#351931;border-radius:2px;overflow:hidden}
 .meter+.meter{margin-top:4px;background:#121938;border-color:#356eb0}
 .meter div{position:absolute;inset:0;background:linear-gradient(#8efaaf,#1bb879 18%,#0c814f)}
@@ -132,7 +135,7 @@ h3{font-size:16px}
 .sale{display:flex;gap:13px;justify-content:center;margin-top:14px}
 .dialog .desc{max-width:590px;margin:9px auto 0}
 .dialog .beatGuide{color:var(--bright)}
-#cue{position:absolute;bottom:165px;left:50%;transform:translateX(-50%);padding:8px 24px;background:linear-gradient(90deg,transparent,#031020dd 14% 86%,transparent);color:var(--bright);font-size:17px}
+#cue{position:absolute;bottom:165px;left:50%;width:max-content;transform:translateX(-50%);padding:8px 24px;background:linear-gradient(90deg,transparent,#031020dd 14% 86%,transparent);color:var(--bright);font-size:17px}
 #beat{
   --beat:#6ff9ff;--base:#095673;
   position:absolute;bottom:124px;left:20px;width:188px;height:65px;display:flex;align-items:center;
@@ -190,6 +193,5 @@ h3{font-size:16px}
 .portrait .choice img{width:100%}
 .portrait .store{grid-template-columns:1fr}
 .portrait .guide{gap:10px}
-@media(pointer:coarse){
-  #hud #tip{display:none!important}
-}
+#hud #tip.touchTip{left:50%!important;transform:translateX(-50%);bottom:auto;top:76px;width:388px}
+#tip.touchTip:after{display:block;margin-top:7px;content:'Drag to aim · Lift here to cancel';color:var(--cyan)}

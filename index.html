@@ -5,11 +5,20 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"/>
   <meta name="theme-color" content="#071024"/>
   <title>KL RIFT • Saloma Lane</title>
+  <style>
+    html,body{margin:0;background:#071024}
+    #game[aria-busy=true]>:not(#loading){visibility:hidden}
+    #game[aria-busy=false]>#loading{display:none}
+    #loading{position:fixed;inset:0;z-index:9;display:grid;place-content:center;text-align:center;gap:14px;background:radial-gradient(ellipse at center,#123349,#071024 66%);font:700 16px Chakra,sans-serif;color:#74f5ff}
+    #loading strong{font-size:36px;color:#ffe6ac;letter-spacing:5px}
+    #loading a{color:#ffe6ac;text-underline-offset:4px}
+  </style>
   <link rel="icon" href="/art/heroes0.png"/>
   <link rel="preload" href="/fonts/chakrapetch.ttf" as="font" type="font/ttf" crossorigin/>
 </head>
 <body>
-  <main id="game">
+  <main id="game" aria-busy="true">
+    <div id="loading" role="status"><strong>KL RIFT</strong><span id="bootStatus">Loading Saloma Lane…</span><a id="retry" hidden href="?render=low">Retry with cached scenery</a></div>
     <canvas id="world" aria-hidden="true"></canvas>
     <canvas id="arena" width="1376" height="768" aria-label="Saloma Lane battle arena"></canvas>
     <div id="hud">

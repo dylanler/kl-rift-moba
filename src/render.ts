@@ -1,4 +1,4 @@
-import { Match, Unit, type FX } from './game'
+import { Match, Unit, footprint, type FX } from './game'
 import { type Point, cyan, gold, red, green, slope, clamp, dir, dist, offset, tint } from './data'
 import { CachedWorld,useCache } from './world/cache'
 import type { World } from './world/view'
@@ -8,14 +8,13 @@ const sprites:Record<string,HTMLImageElement>={}
 const glows:Record<string,HTMLCanvasElement>={}
 const getCanvas=(id:string)=>(document.getElementById(id) as HTMLCanvasElement).getContext('2d')!
 export async function loadAssets(){
-  await Promise.all([0,1,2].map(async i=>{
+  const portraits=[0,1,2].map(async i=>{
     const img=new Image()
     img.src='/art/heroes'+i+'.png'
     await img.decode()
     sprites['heroes'+i]=img
-  }))
-  await document.fonts.load('700 16px Chakra')
-  await document.fonts.load('23px Jersey')
+  })
+  await Promise.allSettled([...portraits,document.fonts.load('700 16px Chakra'),document.fonts.load('23px Jersey')])
 }
 function rect(c:Ctx,x:number,y:number,w:number,h:number,color:string){
   c.fillStyle=color;c.fillRect(round(x),round(y),round(w),round(h))
@@ -68,10 +67,19 @@ function height(u:Unit){
 const seeds=Array.from({length:300},(_,i)=>(Math.sin(i*138.956+13.45)*1428.24%1+1)%1)
 export class Painter {
   private world!:CachedWorld|World
-  async setup(){
-    const target=document.getElementById('world') as HTMLCanvasElement
-    if(useCache()){
-      const cache=new CachedWorld(target)
+  private onResize=()=>this.resize()
+  async setup(forceCache=false){
+    let target=document.getElementById('world') as HTMLCanvasElement
+    if(forceCache){
+      // A canvas that acquired WebGL can't be rebound to a 2D context.
+      window.removeEventListener('resize',this.onResize)
+      const fresh=target.cloneNode(false) as HTMLCanvasElement
+      delete fresh.dataset.render
+      target.replaceWith(fresh)
+      target=fresh
+    }
+    if(forceCache||useCache()){
+      const cache=new CachedWorld(target,forceCache)
       await cache.load()
       this.world=cache
       target.dataset.render='cached'
@@ -81,7 +89,10 @@ export class Painter {
       target.dataset.render='high'
     }
     this.resize()
-    window.addEventListener('resize',()=>this.resize())
+    window.addEventListener('resize',this.onResize)
+    // A restored 2D overlay loses its pixel ratio and camera transforms.
+    this.c.canvas.addEventListener('contextrestored',this.onResize)
+    this.m.canvas.addEventListener('contextrestored',this.onResize)
   }
   c=getCanvas('arena')
   m=getCanvas('map')
@@ -93,6 +104,7 @@ export class Painter {
   camera=0
   t=0
   hover?:Unit
+  preview?:{id:number;target:Point;aiming:boolean}
   reset(){this.t=this.camera=this.speed=this.focus=0;this.hover=undefined}
   private resize(){
     const w=innerWidth,h=innerHeight,dpr=Math.min(2,devicePixelRatio||1)
@@ -119,14 +131,9 @@ export class Painter {
       return Math.abs(pos.x-at.x)<(u.champ?38:u.building?51:23)&&at.y>pos.y-h-7&&at.y<pos.y+(u.building?25:12)
     })
   }
-  private warning(g:Match){
-    const w=g.threat!
-    const c=this.c, u=g.rival, p=this.screen(u), end=this.screen(w.target)
-    const progress=1-w.time/w.total
-    const ready=g.beat&&g.counterReady&&!g.player.dead
-    const color=ready?gold:red
-    // Draw in lane coordinates so a diagonal strike keeps its true width.
-    c.save()
+  // Draw in lane coordinates so diagonal strikes keep their true width.
+  private trace(u:Unit,w:ReturnType<typeof footprint>){
+    const c=this.c,p=this.screen(u)
     c.transform(1,-slope,1,slope,p.x,p.y)
     c.rotate(Math.atan2(w.target.y-u.y,w.target.x-u.x))
     const length=dist(u,w.target), radius=w.trail||w.radius
@@ -136,6 +143,39 @@ export class Painter {
       c.arc(length,0,radius,-pi/2,pi/2)
     }else c.arc(length,0,radius,0,2*pi)
     c.closePath()
+    return {length,radius}
+  }
+  private showAim(u:Unit){
+    const {id,target,aiming}=this.preview!
+    const c=this.c, shape=footprint(u,id,target)
+    const p=this.screen(u), q=this.screen(shape.target)
+    c.save()
+    if(u.hero===0&&id===3){
+      // The wave covers the full lane even when cast from its edge.
+      const first=this.screen({x:u.x,y:-shape.trail})
+      c.transform(1,-slope,1,slope,first.x,first.y)
+      c.beginPath()
+      c.rect(0,0,shape.target.x-u.x,2*shape.trail)
+    }else this.trace(u,shape)
+    c.fillStyle='#29eaff24';c.fill()
+    c.lineWidth=3;c.strokeStyle=aiming?cyan:'#e7faff'
+    c.setLineDash([12,6]);c.stroke()
+    c.restore()
+    if(dist(u,shape.target)>0){
+      line(c,p,q,'#a5ffff99',2)
+      diamond(c,q.x,q.y,11,'#051834')
+      diamond(c,q.x,q.y,8,cyan)
+      diamond(c,q.x,q.y,4,'#fffedb')
+    }
+  }
+  private warning(g:Match){
+    const w=g.threat!
+    const c=this.c, u=g.rival, p=this.screen(u), end=this.screen(w.target)
+    const progress=1-w.time/w.total
+    const ready=g.beat&&g.counterReady&&!g.player.dead
+    const color=ready?gold:red
+    c.save()
+    const {length,radius}=this.trace(u,w)
     c.fillStyle='#f71a403b';c.fill()
     c.lineWidth=5;c.strokeStyle='#210925cd';c.stroke()
     c.lineWidth=2.5;c.strokeStyle='#ff645e';c.stroke()
@@ -213,6 +253,24 @@ export class Painter {
       glow(c,p.x,p.y-48,38+charge*42,gold,.65)
     }
   }
+  private revealHero(u:Unit){
+    if(u.dead)return
+    const c=this.c
+    const jump=u.dash&&u.hero===2?55*Math.sin(pi*u.dash.time/u.dash.duration):0
+    const p=this.screen(u,49+jump)
+    // Only cut back the effects canvas. The hero, shadows and bridge are on
+    // the world layer underneath, regardless of which renderer is active.
+    c.save()
+    c.translate(p.x,p.y);c.scale(1,1.35)
+    const mask=c.createRadialGradient(0,0,19,0,0,61)
+    mask.addColorStop(0,'#000d')
+    mask.addColorStop(.48,'#000a')
+    mask.addColorStop(1,'#0000')
+    c.globalCompositeOperation='destination-out'
+    c.fillStyle=mask
+    c.fillRect(-62,-62,124,124)
+    c.restore()
+  }
   draw(g:Match,dt:number,paused:boolean){
     if(!paused){
       this.t+=dt
@@ -238,6 +296,7 @@ export class Painter {
     this.world.draw(g,paused?0:dt,t,this.focus)
     c.clearRect(0,0,this.cx*2,this.cy*2)
     if(g.threat)this.warning(g)
+    if(this.preview)this.showAim(g.player)
     for(const u of g.units){
       if(u.dead)continue
       const p=this.screen(u)
@@ -266,19 +325,25 @@ export class Painter {
     }
     for(const e of g.effects)if(!['crack','target','move','ring','hit'].includes(e.kind))this.effect(e)
     for(const w of g.waves){
+      c.save();c.globalAlpha=.8
       for(let j=-130;j<=130;j+=4){
         const v=Math.sin(j*.04+t*10)
         const p=this.screen({x:w.x+v*6,y:j})
         if(j%10===0)glow(c,p.x,p.y-30,69,gold,.27)
-        const h=61+v*13+seeds[j+130]*8
+        const h=51+v*11+seeds[j+130]*8
         rect(c,p.x-3,p.y-h,7,h,'#f78e1ccc')
         rect(c,p.x-3,p.y-h,7,h*.54,'#ffcf34')
         rect(c,p.x-3,p.y-h-6,7,16,'#fff8bc')
         dot(c,{x:p.x-8,y:p.y-h-14-seeds[j+130]*17},gold)
       }
+      c.restore()
+    }
+    if(g.waves.length||g.effects.some(e=>e.kind==='beam')){
+      this.revealHero(g.player)
+      this.revealHero(g.rival)
     }
     for(const u of visible)this.bar(g,u)
-    for(const e of g.effects)if(e.kind==='hit')this.effect(e)
+    for(const e of g.effects)if(e.kind==='hit'&&e.age>=0)this.effect(e)
     if(!g.player.dead&&g.player.hp/g.player.maxHP<.25){
       const edge=c.createRadialGradient(this.cx,this.cy,Math.min(this.cx,this.cy)*.48,this.cx,this.cy,Math.hypot(this.cx,this.cy))
       edge.addColorStop(0,'#ee144000');edge.addColorStop(1,'#dd092f69')
@@ -424,13 +489,13 @@ export class Painter {
         const beam=e.kind==='beam',blink=e.kind==='blink'
         p.y-=beam?42:28;q.y-=beam?42:28
         if(beam||blink){
-          line(c,p,q,color+'55',round((beam?40:19)*a)+2)
-          line(c,p,q,color,round((beam?17:6)*a)+1)
+          line(c,p,q,color+'55',round((beam?29:19)*a)+2)
+          line(c,p,q,color,round((beam?13:6)*a)+1)
           line(c,p,q,'#fffbee',round(6*a)+1)
           for(let i=0;i<23;i++){
             const pos={x:p.x+(q.x-p.x)*i/22,y:p.y+(q.y-p.y)*i/22}
             if(beam){
-              glow(c,pos.x,pos.y,49,color,.27)
+              glow(c,pos.x,pos.y,41,color,.18)
               const twist=Math.sin(i*.67-k*9)*23*a
               rect(c,pos.x-5,pos.y+twist,11,5,'#fff5c8')
               rect(c,pos.x-4,pos.y-twist,9,6,'#ff993b')
@@ -481,8 +546,10 @@ export class Painter {
         const col=u===g.player?green:color
         ellipse(c,p,10,10,'#060b17')
         ellipse(c,p,9,9,col)
+        const portrait=sprites['heroes'+u.hero]
+        if(!portrait)continue
         c.save();c.beginPath();c.arc(p.x,p.y,7,0,pi*2);c.clip()
-        c.drawImage(sprites['heroes'+u.hero],p.x-7,p.y-7,14,14);c.restore()
+        c.drawImage(portrait,p.x-7,p.y-7,14,14);c.restore()
       }else if(u.building){
         const r=u.kind==='core'?9:6
         diamond(c,p.x,p.y,r+2,'#0a0a1d');diamond(c,p.x,p.y,r,color);diamond(c,p.x,p.y,r-4,'#fff9d6')

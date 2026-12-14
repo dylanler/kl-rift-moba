@@ -1,8 +1,9 @@
 import './style.css'
 import { Sound } from './sound'
 import { Painter,loadAssets } from './render'
-import { Match } from './game'
-import { cyan, gold, heroes, items, keys, skillImage, timeString, clamp, offset, type Point, end } from './data'
+import { Match, ultimateUnlock } from './game'
+import { autoTarget, movementKeys, SkillGesture } from './input'
+import { gold, heroes, items, keys, skillImage, timeString, clamp, type Point, end } from './data'
 import { icon, logo } from './icons'
 
 const el=(id:string)=>document.getElementById(id)!
@@ -15,7 +16,8 @@ let game:Match
 let mode:'menu'|'heroes'|'shop'|'controls'|'results'|''=''
 let uiScale=1, pointer:Point|undefined, mouse:PointerEvent|undefined
 const arena=el('arena')
-const held=new Map<string,number>()
+const container=el('game')
+let gesture:SkillGesture|undefined
 const stats=['AD','AP','Armor','MR','AS','MS']
 const statName=['Attack damage','Ability power','Armor','Magic resist','Attack speed','Movement speed']
 const statIcons=['sword','star','shield','shield','speed','boot']
@@ -45,7 +47,7 @@ el('commands').insertAdjacentHTML('beforebegin',`
     <span><small id="beatKey"></small><strong id="beatAction"></strong></span>
     <em id="beatFill"></em>
   </button>
-  <div id="cue">Move or cast to start</div>`)
+  <div id="cue">${coarsePointer.matches?'Tap to move · Hold a skill and drag to aim':'Arrows or IJKL to move · Q W E R to cast'}</div>`)
 const bars=['hp','mp'].map((id,i)=>`<div id="${id}" class="meter"><div id="${id}Fill"></div>${icon(i?'drop':'heart',14,i?'#b5efff':'#b3ffcb')}<span id="${id}Text"></span><em id="${id}Regen"></em></div>`).join('')
 function init(hero:number){
   sound.reset()
@@ -66,12 +68,30 @@ function init(hero:number){
   el('shop').onclick=()=>panel('shop')
   for(let i=0;i<6;i++){
     const slot=el('skill'+i)
-    slot.onclick=()=>{hideTip();cast(i)}
-    slot.onmouseenter=()=>{
-      const s=game.player.spells[i]
-      showTip(slot,s.name+' ['+keys[i]+']',s.cd+'s cooldown'+(s.mana?'   •   '+s.mana+' mana':''),s.text)
+    let touch=false
+    slot.onclick=e=>{
+      if(!touch||e.detail===0){hideTip();cast(i)}
     }
-    slot.onmouseleave=hideTip
+    slot.onpointerenter=e=>{if(e.pointerType==='mouse')skillTip(i)}
+    slot.onpointerleave=e=>{if(e.pointerType==='mouse')hideTip()}
+    slot.onpointerdown=e=>{
+      touch=e.pointerType!=='mouse'
+      if(!touch||gesture||mode||game.player.dead)return
+      e.preventDefault()
+      slot.setPointerCapture(e.pointerId)
+      gesture=new SkillGesture(i,e.pointerId,e,performance.now())
+      slot.classList.add('aiming')
+    }
+    slot.onpointermove=e=>{if(gesture?.pointerId===e.pointerId)gesture.move(e)}
+    slot.onpointerup=e=>{
+      if(gesture?.pointerId!==e.pointerId)return
+      gesture.move(e)
+      if(!mode)gesture.release(game,performance.now())
+      cancelGesture()
+    }
+    slot.onpointercancel=slot.onlostpointercapture=e=>{
+      if(gesture?.pointerId===e.pointerId)cancelGesture()
+    }
   }
   document.querySelectorAll<HTMLElement>('[data-stat]').forEach((slot,i)=>{
     slot.onmouseenter=()=>showTip(slot,statName[i],stats[i]+'   '+el(stats[i]).textContent,'')
@@ -99,7 +119,30 @@ function showTip(slot:HTMLElement,name:string,sub:string,detail:string){
   tip.style.left=clamp((box.left+box.width/2)/uiScale-137,10,innerWidth/uiScale-284)+'px'
   tip.style.display='block'
 }
-function hideTip(){tip.style.display='none'}
+function hideTip(){tip.style.display='none';tip.classList.remove('touchTip')}
+function skillTip(i:number){
+  const s=game.player.spells[i]
+  const cost=s.mana?'   •   '+s.mana+' mana':''
+  const unlock=i===3?'   •   Opens at '+ultimateUnlock+'s':''
+  showTip(el('skill'+i),s.name+' ['+keys[i]+']',s.cd+'s cooldown'+cost+unlock,s.text)
+}
+function cancelGesture(){
+  if(gesture)el('skill'+gesture.spell).classList.remove('aiming')
+  gesture=undefined
+  view.preview=undefined
+  hideTip()
+}
+function updateGesture(now:number){
+  if(!gesture)return
+  if(game.player.dead){cancelGesture();return}
+  if(!gesture.preview(now))return
+  if(gesture.aiming)hideTip()
+  else if(!tip.classList.contains('touchTip')){
+    skillTip(gesture.spell)
+    tip.classList.add('touchTip')
+  }
+  view.preview={id:gesture.spell,target:gesture.target(game),aiming:gesture.aiming}
+}
 function updateBeat(){
   const remainingWave=Math.ceil(game.nextWave-game.elapsed)
   const canPlay=game.beat&&!game.player.dead
@@ -146,8 +189,10 @@ function updateHUD(){
     txt(id+'Regen','+'+(id==='hp'?p.regen:p.mpRegen).toFixed(1))
   }
   p.cds.forEach((v,i)=>{
+    const locked=i===3&&game.ultimateWait>0
     const again=i===1&&p.recast>0
-    txt('cd'+i,again?'2×':v>0?Math.ceil(v):p.mp<p.spells[i].mana?'–':'')
+    txt('cd'+i,locked?Math.ceil(game.ultimateWait)+'s':again?'2×':v>0?Math.ceil(v):p.mp<p.spells[i].mana?'–':'')
+    el('skill'+i).classList.toggle('locked',locked)
     el('skill'+i).classList.toggle('free',again)
   })
   const msg=el('notice')
@@ -163,14 +208,12 @@ function updateHUD(){
 }
 function cast(i:number){
   if(mode)return
-  const p=game.player
-  // A tap on a skill leaves the arena, but a focused rival may still be moving.
-  const locked=!mouse&&p.force&&!p.force.dead?p.force:undefined
-  const target=view.hover||locked||pointer||game.enemies(p).sort((a,b)=>Math.hypot(p.x-a.x,p.y-a.y)-Math.hypot(p.x-b.x,p.y-b.y))[0]||offset(p,{x:1,y:0},300)
-  game.use(p,i,target)
+  const focus=game.player.force
+  const locked=!mouse&&focus&&!focus.dead?focus:undefined
+  game.use(game.player,i,view.hover||locked||pointer||autoTarget(game))
 }
 const action=(id:string,name:string,alt=false)=>`<button class="action${alt?' alt':''}" id="${id}">${name}</button>`
-function release(){game.release();held.clear()}
+function release(){game.release();cancelGesture()}
 function panel(next:typeof mode){
   hideTip();release()
   mode=next
@@ -192,13 +235,13 @@ function panel(next:typeof mode){
     <div class="guide">
       <b>Space / Kompang</b><span>Rally or counter on gold</span>
       <b>Click or tap</b><span>Move or focus an enemy</span>
-      <b>Hold WASD / arrows</b><span>Move in screen directions</span>
-      <b>Q   W   E   R</b><span>Cast toward cursor • tap W for skill</span>
-      <b>D   /   F</b><span>Tap D to Flash • F to Sprint</span>
+      <b>Arrows / IJKL</b><span>Move in screen directions</span>
+      <b>Q   W   E   R</b><span>Cast toward cursor • both ultimates unlock at ${ultimateUnlock}s</span>
+      <b>D   /   F</b><span>Flash / Sprint</span>
       <b>B</b><span>Recall to base • 3s channel</span>
       <b>P   /   Shop</b><span>Buy or sell items</span>
       <b>Esc   /   M</b><span>Pause game • toggle audio</span>
-    </div><p class="desc">Hover over skills for details. Click the minimap to move. Enemy structures focus you if you damage a hero in range.</p><div class="actions">${action('resume','Got it')}</div>`
+    </div><p class="desc">Tap a skill to auto-aim. Hold for details, drag to aim and lift to cast. Return to the button to cancel. Enemy structures focus you if you damage a hero in range.</p><div class="actions">${action('resume','Got it')}</div>`
   if(mode==='shop'){
     content=title('Mamak shop','RM '+Math.floor(p.gold)+' AVAILABLE')+`<div class="store">${items.map((v,i)=>`<button class="product" id="buy${i}" ${p.gold<v.price||p.inventory.length===4?'disabled':''}>${img('items'+i)}<div><h3>${v.name}</h3><p>${v.text}</p><span>Buy • RM ${v.price}</span></div></button>`).join('')}</div>
       <div class="desc">${p.inventory.length===4?'Inventory full. ':''}Click an owned item to sell for 70% of its price.</div>
@@ -241,9 +284,15 @@ function aim(e:PointerEvent){
   view.hover=view.hit(game,pointer)
   arena.classList.toggle('target',!!view.hover)
 }
-arena.onpointermove=e=>{aim(e)}
+arena.onpointermove=e=>{if(e.pointerType==='mouse')aim(e)}
 arena.onpointerdown=e=>{
   if(mode||e.button===1)return
+  if(e.pointerType!=='mouse'){
+    const target=view.unproject(e)
+    pointer=mouse=view.hover=undefined
+    game.order(target,view.hit(game,target))
+    return
+  }
   aim(e);game.order(pointer!,view.hover)
 }
 arena.onpointerleave=()=>{mouse=undefined;view.hover=undefined}
@@ -257,6 +306,7 @@ el('map').onpointerdown=e=>{
 window.addEventListener('contextmenu',e=>e.preventDefault())
 window.addEventListener('pointerdown',()=>sound.unlock(),true)
 window.addEventListener('keydown',e=>{
+  if(container.ariaBusy==='true')return
   const drum=e.code==='Space'||e.key===' '
   if(!mode&&drum)e.preventDefault()
   if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return
@@ -270,17 +320,13 @@ window.addEventListener('keydown',e=>{
     game.drum()
     return
   }
-  if(k==='w'||k==='d'){held.set(k,performance.now());return}
-  if(k==='a'||k==='s'||k.startsWith('arrow')){
+  if(movementKeys.has(k)){
+    e.preventDefault()
     game.started=true;game.input.add(k)
   }else if(k==='b')game.recall()
   else if(keys.includes(k.toUpperCase()))cast(keys.indexOf(k.toUpperCase()))
 })
-window.addEventListener('keyup',e=>{
-  const k=e.key.toLowerCase()
-  if(held.has(k)&&!game.input.has(k)&&performance.now()-held.get(k)!<175)cast(k==='w'?1:4)
-  held.delete(k);game.input.delete(k)
-})
+window.addEventListener('keyup',e=>game.input.delete(e.key.toLowerCase()))
 function autoPause(){
   release()
   if(game.started&&!mode)panel('menu')
@@ -288,17 +334,15 @@ function autoPause(){
 window.addEventListener('blur',autoPause)
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden)autoPause()
-  sound.pause(document.hidden||!!mode&&mode!=='results')
+  sound.pause(document.hidden||container.ariaBusy==='true'||!!mode&&mode!=='results')
   last=performance.now()
 })
 let last=performance.now(),remaining=0
+let usingFallback=false
 function frame(now:number){
   let dt=clamp((now-last)/1000,0,.1)
   last=now
   if(!mode&&!document.hidden){
-    held.forEach((stamp,k)=>{
-      if(now-stamp>=175){game.started=true;game.input.add(k)}
-    })
     if(game.started)sound.start()
     if(game.impact>0){
       game.impact=Math.max(0,game.impact-dt)
@@ -307,11 +351,47 @@ function frame(now:number){
     remaining+=dt
     while(remaining>=1/60){game.step(1/60);remaining-=1/60}
     if(mouse)aim(mouse)
+    updateGesture(now)
     updateHUD()
     sound.weather()
   }
-  view.draw(game,dt,!!mode)
+  try{
+    view.draw(game,dt,!!mode)
+  }catch(error){
+    if(usingFallback)showError(error)
+    else void startRenderer(true)
+    return
+  }
+  requestAnimationFrame(frame)
+}
+function showError(error:unknown){
+  console.error('Saloma Lane could not load',error)
+  container.ariaBusy='true'
+  sound.pause(true)
+  txt('bootStatus','Could not load Saloma Lane')
+  el('retry').hidden=false
+}
+async function startRenderer(fallback=false){
+  container.ariaBusy='true'
+  if(fallback){
+    usingFallback=true
+    release()
+    sound.pause(true)
+    txt('bootStatus','Restoring Saloma Lane…')
+  }
+  try{
+    await Promise.all([assets,view.setup(fallback)])
+    view.draw(game,0,!!mode)
+  }catch(error){
+    if(!fallback)return startRenderer(true)
+    showError(error)
+    return
+  }
+  container.ariaBusy='false'
+  sound.pause(document.hidden||!!mode&&mode!=='results')
+  last=performance.now()
   requestAnimationFrame(frame)
 }
 init(0)
-Promise.all([loadAssets(),view.setup()]).then(()=>{last=performance.now();requestAnimationFrame(frame)})
+const assets=loadAssets()
+void startRenderer()

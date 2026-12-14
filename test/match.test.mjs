@@ -8,7 +8,10 @@ const vite = await createServer({
   server: { middlewareMode: true, watch: null, hmr: false, ws: false },
   optimizeDeps: { noDiscovery: true }
 })
-const { Match } = await vite.ssrLoadModule('/src/game.ts')
+const { Match, footprint } = await vite.ssrLoadModule('/src/game.ts')
+const { keys, slope } = await vite.ssrLoadModule('/src/data.ts')
+const { movementKeys, SkillGesture } = await vite.ssrLoadModule('/src/input.ts')
+const { checkWebGL, checkBridge } = await vite.ssrLoadModule('/src/world/frame.ts')
 const { Sound } = await vite.ssrLoadModule('/src/sound.ts')
 await vite.close()
 
@@ -166,25 +169,155 @@ test('restarting clears a pending counter, tempo and purchased items', () => {
   assert.ok(fresh.counterReady)
 })
 
-test('Zara can last-hit the opening wave, counter and finish the rival', () => {
+test('both ultimates unlock at 8s, including a buffered cast and the bot windup', () => {
+  for (const hero of [0, 1, 2]) {
+    const g = match(hero)
+    const { player, rival } = g
+    for (const u of [player, rival]) {
+      const mana = u.mp
+      g.use(u, 3, aim)
+      assert.equal(u.cds[3], 0)
+      assert.equal(u.mp, mana)
+    }
+    g.started = true
+    g.elapsed = 7.9
+    player.x = -40
+    rival.x = 40
+    g.nextAI = 7.99
+    g.use(player, 3, aim)
+    tick(g, 5)
+    assert.equal(player.cds[3], 0)
+    assert.equal(g.threat, undefined)
+    tick(g, 1)
+    assert.ok(player.cds[3] > 0)
+    // Let the rival complete the windup in a duel without a player stun.
+    const duel = match(hero)
+    duel.started = true
+    duel.elapsed = 7.9
+    duel.player.x = -40
+    duel.rival.x = 40
+    duel.nextAI = 7.99
+    tick(duel, 6)
+    assert.equal(duel.threat.id, 3)
+    tick(duel, 71)
+    assert.ok(duel.rival.cds[3] > 0)
+  }
+})
+
+test('active stuns cannot be extended and repeated hits stagger for at most 300ms', () => {
+  const g = match()
+  g.started = true
+  for (const u of [g.player, g.rival]) {
+    const enemy = u === g.player ? g.rival : g.player
+    g.damage(enemy, u, 10, true, .45)
+    g.damage(enemy, u, 10, true, 2)
+    assert.equal(u.stun, .45)
+  }
+  tick(g, 28)
+  g.damage(g.player, g.rival, 10, true, 1.5)
+  assert.equal(g.rival.stun, .3)
+  tick(g, 155)
+  g.damage(g.player, g.rival, 10, true, 1.5)
+  assert.equal(g.rival.stun, 1.5)
+})
+
+test('all movement taps move without spending skills or Flash', () => {
+  for (const key of keys) assert.ok(!movementKeys.has(key.toLowerCase()))
+  for (const key of movementKeys) {
+    const g = match()
+    const p = g.player
+    const start = [p.x, p.y]
+    g.started = true
+    g.input.add(key)
+    tick(g, 1)
+    g.input.delete(key)
+    assert.notDeepEqual([p.x, p.y], start)
+    assert.ok(p.cds.every(cd => cd === 0))
+  }
+})
+
+test('touch taps ignore the walk destination, holds preview, and returning cancels', () => {
+  const g = match()
+  const p = g.player
+  const origin = { x: 270, y: 360 }
+  const hold = new SkillGesture(4, 1, origin, 0)
+  assert.ok(!hold.preview(229))
+  assert.ok(hold.preview(230))
+  hold.release(g, 400)
+  assert.equal(g.started, false)
+  const drag = new SkillGesture(4, 2, origin, 0)
+  drag.move({ x: 240, y: 360 })
+  assert.ok(drag.preview(50))
+  drag.move(origin)
+  drag.release(g, 80)
+  assert.equal(p.cds[4], 0)
+  g.order({ x: -700, y: 0 })
+  new SkillGesture(0, 3, origin, 0).release(g, 100)
+  assert.ok(p.cast.target.x > p.x)
+})
+
+test('drag aim follows screen directions and preview matches every blink or dash', () => {
+  for (const [hero, spell] of [[0, 2], [0, 4], [1, 1], [1, 2], [1, 3], [2, 2]]) {
+    const g = match(hero)
+    g.elapsed = 8
+    const p = g.player
+    const drag = new SkillGesture(spell, 1, { x: 200, y: 300 }, 0)
+    drag.move({ x: 120, y: 300 + 80 * slope })
+    const target = drag.target(g)
+    assert.ok(target.x < p.x)
+    assert.ok(Math.abs(target.y - p.y) < .001)
+    const preview = footprint(p, spell, target)
+    drag.release(g, 500)
+    assert.deepEqual(p.dash?.dest || { x: p.x, y: p.y }, preview.target)
+  }
+})
+
+test('a missing bridge or lost context triggers recovery, with readback only on startup', () => {
+  assert.throws(() => checkBridge(new Uint8ClampedArray([0, 0, 0, 255])))
+  let samples = 0
+  const gl = {
+    drawingBufferWidth: 1376, drawingBufferHeight: 768,
+    isContextLost: () => false,
+    readPixels(x, y, w, h, format, type, pixels) {
+      assert.deepEqual([x, y, w, h], [684, 380, 8, 8])
+      pixels.fill(++samples === 1 ? 255 : 120)
+    }
+  }
+  assert.throws(() => checkWebGL(gl, true), /Empty/)
+  checkWebGL(gl, true)
+  checkWebGL(gl, false)
+  assert.equal(samples, 2)
+  gl.isContextLost = () => true
+  assert.throws(() => checkWebGL(gl, false), /Lost/)
+})
+
+test('Zara can clear the wave and counter, but Haziq hits back and retreats before the finisher', () => {
   const g = match()
   g.buy(0)
   g.buy(0)
   g.use(g.player, 0, aim)
   tick(g, 32)
-  assert.equal(g.effects.filter(e => e.label === '+RM 144').length, 1)
+  const rewards = g.effects.filter(e => e.label === '+RM 144')
+  assert.equal(rewards.length, 1)
+  assert.ok(rewards[0].age < 0)
+  assert.ok(g.effects.some(e => e.kind === 'hit' && e.age > 0))
   tick(g, 103)
   assert.equal(g.player.cs, 3)
   g.drum()
+  assert.equal(g.rival.stun, .45)
   tick(g, 30)
   g.use(g.player, 2, aim)
   tick(g, 24)
   g.use(g.player, 1, aim)
-  tick(g, 29)
-  g.use(g.player, 3, aim)
-  tick(g, 39)
+  assert.equal(g.rival.stun, .3)
+  tick(g, 68)
   g.use(g.player, 0, aim)
-  tick(g, 95)
+  tick(g, 231)
+  assert.equal(g.player.kills, 0)
+  assert.ok(g.player.hp < g.player.maxHP - 200)
+  assert.ok(g.rival.retreat)
+  g.use(g.player, 3, aim)
+  tick(g, 58)
   assert.equal(g.player.kills, 1)
   assert.ok(g.effects.some(e => e.kind === 'finish'))
   assert.equal(g.player.deaths, 0)
@@ -196,8 +329,8 @@ function audioHarness(t) {
   const parameter = { setTargetAtTime() {}, setValueAtTime() {}, exponentialRampToValueAtTime() {}, linearRampToValueAtTime() {} }
   function node() {
     return {
-      connect(target) { return target }, disconnect() {},
-      gain: parameter, frequency: parameter,
+      connect(target) { this.output = target; return target }, disconnect() {},
+      gain: { ...parameter, setTargetAtTime(value) { this.target = value } }, frequency: parameter,
       start() { if (typeof this.buffer === 'string') sources.push(this) },
       stop() { this.stopped = true; this.onended?.() }
     }
@@ -236,6 +369,10 @@ test('intro and payoff are serialized once per round, with one looping score', a
   assert.equal(sources.find(s => s.loop).buffer, '/score.mp3')
   const intro = sources.find(s => !s.loop)
   assert.equal(intro.buffer, '/intro.mp3')
+  assert.equal(intro.output.gain.value, .43)
+  const score = sources.find(s => s.loop).output.gain
+  assert.equal(score.target, .12)
+  assert.equal(sound.effects.gain.target, .32)
   sound.pause(true)
   assert.equal(sound.ctx.state, 'suspended')
   sound.pause(false)
@@ -244,8 +381,13 @@ test('intro and payoff are serialized once per round, with one looping score', a
   await flush()
   assert.equal(sources.length, 3)
   assert.equal(sources[2].buffer, '/payoff.mp3')
+  assert.equal(sources[2].output.gain.value, .43)
+  sources[2].onended()
+  await flush()
+  assert.equal(score.target, .17)
+  assert.equal(sound.effects.gain.target, .4)
   sound.reset()
-  assert.ok(sources[2].stopped && sources.find(s => s.loop).stopped)
+  assert.ok(sources.find(s => s.loop).stopped)
   sound.start()
   await flush()
   assert.equal(sources.length, 5)

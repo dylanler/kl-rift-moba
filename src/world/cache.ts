@@ -1,5 +1,6 @@
 import type {Match} from '../game'
 import { slope } from '../data'
+import { checkBridge } from './frame'
 
 // CPU rasterizers can take seconds to draw a single HDR frame. Keep game time
 // independent of that cost by compositing the orthographic bakes in art/atlas.ts.
@@ -18,7 +19,10 @@ export class CachedWorld {
   private ctx:CanvasRenderingContext2D
   private x=688
   private y=384
-  constructor(target:HTMLCanvasElement){this.ctx=target.getContext('2d',{alpha:false})!}
+  private firstFrame=true
+  constructor(target:HTMLCanvasElement,software=false){
+    this.ctx=target.getContext('2d',{alpha:false,willReadFrequently:software})!
+  }
   async load(){
     await Promise.all(['water','scenery','people','towers'].map(async key=>{
       const image=new Image()
@@ -36,6 +40,7 @@ export class CachedWorld {
   }
   draw(g:Match,_dt:number,t:number,focus:number){
     const c=this.ctx,{scenery,water,towers,people}=this.images
+    if(c.isContextLost?.())throw new Error('Lost the scenery context')
     const left=-960-focus*.12
     c.drawImage(water,left,-600,1920,1200)
     // Displace thin reflection strips under the skyline without deforming the bridge.
@@ -45,6 +50,10 @@ export class CachedWorld {
       c.drawImage(water,0,(y+600)*1.5,2880,6,left+x,y,1920,4)
     }
     c.drawImage(scenery,-1638-focus,-1036+focus*slope,3276,2072)
+    if(this.firstFrame){
+      checkBridge(c.getImageData(c.canvas.width/2-4,c.canvas.height/2-4,8,8).data)
+      this.firstFrame=false
+    }
     const visible=g.units.filter(u=>!u.dead&&Math.abs(u.x+u.y-focus)<this.x+140)
     visible.sort((a,b)=>a.y-a.x-b.y+b.x)
     for(const u of visible){
