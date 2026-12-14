@@ -22,9 +22,14 @@ const statIcons=['sword','star','shield','shield','speed','boot']
 const statColors=['#ff8350','#d993ff','#ffce6e','#70ceff','#ffe394','#67f8e9']
 const overlay=el('overlay')
 const tip=el('tip')
+const coarsePointer=matchMedia('(pointer:coarse)')
 function resize(){
-  uiScale=Math.min(innerWidth/1376,innerHeight/740)
   const hud=el('hud')
+  const portrait=innerWidth<innerHeight
+  const compact=portrait||innerWidth<1060||innerHeight<590
+  hud.classList.toggle('compact',compact)
+  hud.classList.toggle('portrait',portrait)
+  uiScale=compact?Math.min(innerWidth/(portrait?520:980),innerHeight/(portrait?750:480)):Math.min(innerWidth/1376,innerHeight/740)
   hud.style.width=innerWidth/uiScale+'px'
   hud.style.height=innerHeight/uiScale+'px'
   hud.style.transform='scale('+uiScale+')'
@@ -34,8 +39,17 @@ window.addEventListener('resize',resize)
 html('logo',logo())
 html('top',`<div class="metal"><span title="Kills / Deaths / Assists">${icon('swords',19,gold)}<b id="kda"></b></span><i></i><span title="Creep score">${icon('minion',18,'#f7d894')}<b id="cs"></b></span></div>`+button('audio',icon('sound',22),'Mute sound')+button('pause',icon('pause',20),'Pause game'))
 html('commands',button('heroes',icon('swap',21)+' Heroes')+button('controls',icon('keys',21)+' Controls'))
+el('commands').insertAdjacentHTML('beforebegin',`
+  <button class="metal" id="beat" aria-label="Kompang • Rally your wave or counter on gold">
+    <i aria-hidden="true"></i>
+    <span><small id="beatKey"></small><strong id="beatAction"></strong></span>
+    <em id="beatFill"></em>
+  </button>
+  <div id="cue">Move or cast to start</div>`)
 const bars=['hp','mp'].map((id,i)=>`<div id="${id}" class="meter"><div id="${id}Fill"></div>${icon(i?'drop':'heart',14,i?'#b5efff':'#b3ffcb')}<span id="${id}Text"></span><em id="${id}Regen"></em></div>`).join('')
 function init(hero:number){
+  sound.reset()
+  remaining=0
   game=new Match(hero,sound)
   for(const u of [game.player,game.rival]){
     u.inventory=[0,1];u.stats();u.hp=u.maxHP
@@ -52,7 +66,7 @@ function init(hero:number){
   el('shop').onclick=()=>panel('shop')
   for(let i=0;i<6;i++){
     const slot=el('skill'+i)
-    slot.onclick=()=>cast(i)
+    slot.onclick=()=>{hideTip();cast(i)}
     slot.onmouseenter=()=>{
       const s=game.player.spells[i]
       showTip(slot,s.name+' ['+keys[i]+']',s.cd+'s cooldown'+(s.mana?'   •   '+s.mana+' mana':''),s.text)
@@ -79,14 +93,46 @@ function inventory(){
 }
 function showTip(slot:HTMLElement,name:string,sub:string,detail:string){
   if(mode)return
+  tip.classList.toggle('drumTip',slot===el('beat'))
   tip.innerHTML='<strong>'+name+'</strong><div>'+sub+'</div>'+(detail?'<p>'+detail+'</p>':'')
   const box=slot.getBoundingClientRect()
   tip.style.left=clamp((box.left+box.width/2)/uiScale-137,10,innerWidth/uiScale-284)+'px'
   tip.style.display='block'
 }
 function hideTip(){tip.style.display='none'}
+function updateBeat(){
+  const remainingWave=Math.ceil(game.nextWave-game.elapsed)
+  const canPlay=game.beat&&!game.player.dead
+  const dueling=canPlay&&game.inDuel
+  const counter=dueling&&game.counterReady
+  const state=!canPlay?'spent':counter?'gold':dueling?'wait':'rally'
+  const beat=el('beat')
+  if(beat.dataset.state!==state)beat.dataset.state=state
+  const key=coarsePointer.matches?'TAP':'SPACE'
+  let caption=key+' / KOMPANG'
+  let action=''
+  if(game.player.dead){
+    caption='KOMPANG'
+    action='On respawn'
+  }else if(!game.beat){
+    caption='KOMPANG'
+    action='Wave in '+remainingWave+'s'
+  }else if(dueling){
+    action=counter?'Counter!':'Wait for gold'
+  }else{
+    const count=game.rallyTargets().length
+    action=count?'Rally ×'+count:'Find allies'
+    if(game.started)caption=key+' / WAVE '+remainingWave+'s'
+  }
+  txt('beatKey',caption)
+  txt('beatAction',action)
+  const progress=dueling?game.threat!.time/game.threat!.total:game.waveProgress
+  el('beatFill').style.transform='scaleX('+progress+')'
+  if(el('cue').hidden!==game.started)el('cue').hidden=game.started
+}
 function updateHUD(){
   const p=game.player
+  updateBeat()
   txt('kda',[p.kills,p.deaths,p.assists].join(' / '))
   txt('blueKills',p.kills);txt('redKills',game.rival.kills)
   txt('cs',p.cs);txt('timer',timeString(game.elapsed));txt('level',p.lvl)
@@ -118,15 +164,18 @@ function updateHUD(){
 function cast(i:number){
   if(mode)return
   const p=game.player
-  const target=view.hover||pointer||game.enemies(p).sort((a,b)=>Math.hypot(p.x-a.x,p.y-a.y)-Math.hypot(p.x-b.x,p.y-b.y))[0]||offset(p,{x:1,y:0},300)
+  // A tap on a skill leaves the arena, but a focused rival may still be moving.
+  const locked=!mouse&&p.force&&!p.force.dead?p.force:undefined
+  const target=view.hover||locked||pointer||game.enemies(p).sort((a,b)=>Math.hypot(p.x-a.x,p.y-a.y)-Math.hypot(p.x-b.x,p.y-b.y))[0]||offset(p,{x:1,y:0},300)
   game.use(p,i,target)
 }
 const action=(id:string,name:string,alt=false)=>`<button class="action${alt?' alt':''}" id="${id}">${name}</button>`
-function release(){game.input.clear();held.clear()}
+function release(){game.release();held.clear()}
 function panel(next:typeof mode){
   hideTip();release()
   mode=next
-  sound.pause(!!next&&next!=='results')
+  if(next==='results')sound.finish()
+  sound.pause(document.hidden||!!next&&next!=='results')
   overlay.hidden=!mode
   if(!mode){overlay.innerHTML='';return}
   const p=game.player
@@ -138,9 +187,11 @@ function panel(next:typeof mode){
   if(mode==='menu')content=title('Game paused')+`<div class="actions">${action('resume','Resume')}${action('change','Heroes',true)}${action('restart','Restart',true)}</div>`
   if(mode==='results')content=title(game.winner===1?'Victory!':'Defeat',timeString(game.elapsed)+'  /  '+heroes[p.hero].name.toUpperCase())+`<h2>${p.kills} / ${p.deaths} / ${p.assists} &nbsp; • &nbsp; ${p.cs} CS</h2><div class="actions">${action('restart','Play again')}${action('change','Heroes',true)}</div>`
   if(mode==='controls')content=title('Controls')+`
-    <p class="desc">Push with your minions. Destroy the red turret, then break the enemy core. Land the last hit on minions for RM. Your hero attacks automatically while stationary.</p>
+    <p class="desc">Push with your wave. Break the red turret, then the core. Stand still to attack. A gold diamond marks a minion you can finish for RM.</p>
+    <p class="desc beatGuide">One kompang beat per wave or respawn. Rally nearby minions for 6s of shields, speed and damage. Or wait for a nearby rival's windup to turn gold, then counter to interrupt, stun and heal. Sidestep red zones if you've spent your beat.</p>
     <div class="guide">
-      <b>Left or right click</b><span>Move or focus an enemy</span>
+      <b>Space / Kompang</b><span>Rally or counter on gold</span>
+      <b>Click or tap</b><span>Move or focus an enemy</span>
       <b>Hold WASD / arrows</b><span>Move in screen directions</span>
       <b>Q   W   E   R</b><span>Cast toward cursor • tap W for skill</span>
       <b>D   /   F</b><span>Tap D to Flash • F to Sprint</span>
@@ -174,6 +225,14 @@ el('audio').onclick=toggleSound
 el('pause').onclick=()=>panel('menu')
 el('controls').onclick=()=>panel('controls')
 el('heroes').onclick=()=>panel('heroes')
+el('beat').onpointerdown=e=>{
+  if(!mode&&e.button===0){hideTip();game.drum()}
+}
+el('beat').onclick=e=>{if(!mode&&e.detail===0)game.drum()}
+el('beat').onpointerenter=e=>{
+  if(e.pointerType==='mouse')showTip(el('beat'),'Kompang [Space]','One beat per wave or respawn','Rally nearby minions for 6s of shielding, speed and damage. Or counter a rival on gold to interrupt, stun and heal.')
+}
+el('beat').onpointerleave=hideTip
 overlay.onclick=e=>{if(e.target===overlay&&!game.winner)panel('')}
 function aim(e:PointerEvent){
   mouse=e
@@ -198,6 +257,8 @@ el('map').onpointerdown=e=>{
 window.addEventListener('contextmenu',e=>e.preventDefault())
 window.addEventListener('pointerdown',()=>sound.unlock(),true)
 window.addEventListener('keydown',e=>{
+  const drum=e.code==='Space'||e.key===' '
+  if(!mode&&drum)e.preventDefault()
   if(e.ctrlKey||e.altKey||e.metaKey||e.repeat)return
   sound.unlock()
   const k=e.key.toLowerCase()
@@ -205,6 +266,10 @@ window.addEventListener('keydown',e=>{
   if(k==='m'){toggleSound();return}
   if(k==='p'&&!game.winner){panel(mode==='shop'?'':'shop');return}
   if(mode)return
+  if(drum){
+    game.drum()
+    return
+  }
   if(k==='w'||k==='d'){held.set(k,performance.now());return}
   if(k==='a'||k==='s'||k.startsWith('arrow')){
     game.started=true;game.input.add(k)
@@ -216,18 +281,29 @@ window.addEventListener('keyup',e=>{
   if(held.has(k)&&!game.input.has(k)&&performance.now()-held.get(k)!<175)cast(k==='w'?1:4)
   held.delete(k);game.input.delete(k)
 })
-window.addEventListener('blur',()=>{
+function autoPause(){
   release()
   if(game.started&&!mode)panel('menu')
+}
+window.addEventListener('blur',autoPause)
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)autoPause()
+  sound.pause(document.hidden||!!mode&&mode!=='results')
+  last=performance.now()
 })
 let last=performance.now(),remaining=0
 function frame(now:number){
-  const dt=clamp((now-last)/1000,0,.1)
+  let dt=clamp((now-last)/1000,0,.1)
   last=now
-  if(!mode){
+  if(!mode&&!document.hidden){
     held.forEach((stamp,k)=>{
       if(now-stamp>=175){game.started=true;game.input.add(k)}
     })
+    if(game.started)sound.start()
+    if(game.impact>0){
+      game.impact=Math.max(0,game.impact-dt)
+      dt*=.3
+    }
     remaining+=dt
     while(remaining>=1/60){game.step(1/60);remaining-=1/60}
     if(mouse)aim(mouse)

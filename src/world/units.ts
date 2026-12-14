@@ -148,7 +148,7 @@ class Actor {
     pool(this.root,0,.77,0,d*.83,d*.82,'#000000',.82)
     if(unit.building)pool(this.root,0,.46,0,d*1.7,d*1.7,unit.team===1?'#009add':'#fd1226',.58)
   }
-  update(dt:number){
+  update(dt:number,tension:number){
     const u=this.unit,{body}=this.rig
     this.root.position.set(u.x,0,u.y)
     this.root.visible=!u.dead
@@ -156,9 +156,10 @@ class Actor {
     this.phase+=dt*((u.champ?2.3:2.9)+(u.champ?10:13)*this.motion)
     this.facing+=(u.face-this.facing)*(1-Math.exp(-22*dt))
     body.rotation.y=-PI/4+(u.building?0:this.facing*(u.champ?.78:.76))
-    body.rotation.z=u.stun>0?.13*Math.sin(this.phase*5):u.hurt*1.1
+    body.rotation.z=u.stun>0?.13*Math.sin(this.phase*5):u.hurt*1.1+tension*.2
+    body.scale.y=1-tension*.12
     body.position.y=u.dash&&u.hero===2?Math.sin(u.dash.time/u.dash.duration*PI)*51:0
-    this.rig.pose(this.phase,this.motion,Math.sin(u.pose/.22*PI),u.cast?1:0)
+    this.rig.pose(this.phase,this.motion,Math.sin(u.pose/.22*PI),u.cast||tension>0?1:0)
   }
 }
 export class Units {
@@ -180,7 +181,8 @@ export class Units {
         actor.unit=u
         this.active.set(u,actor);this.scene.add(actor.root)
       }
-      actor.update(dt)
+      const windup=u===g.rival?g.threat:undefined
+      actor.update(dt,windup?1-windup.time/windup.total:0)
     }
   }
 }

@@ -1,5 +1,5 @@
 import { Match, Unit, type FX } from './game'
-import { type Point, cyan, gold, red, green, slope, clamp, dir, offset, tint } from './data'
+import { type Point, cyan, gold, red, green, slope, clamp, dir, dist, offset, tint } from './data'
 import { CachedWorld,useCache } from './world/cache'
 import type { World } from './world/view'
 type Ctx=CanvasRenderingContext2D
@@ -15,6 +15,7 @@ export async function loadAssets(){
     sprites['heroes'+i]=img
   }))
   await document.fonts.load('700 16px Chakra')
+  await document.fonts.load('23px Jersey')
 }
 function rect(c:Ctx,x:number,y:number,w:number,h:number,color:string){
   c.fillStyle=color;c.fillRect(round(x),round(y),round(w),round(h))
@@ -92,7 +93,7 @@ export class Painter {
   camera=0
   t=0
   hover?:Unit
-  reset(){this.camera=this.speed=this.focus=0;this.hover=undefined}
+  reset(){this.t=this.camera=this.speed=this.focus=0;this.hover=undefined}
   private resize(){
     const w=innerWidth,h=innerHeight,dpr=Math.min(2,devicePixelRatio||1)
     this.scale=Math.max(w/1650,Math.min(w/1320,h/768),h/1100)
@@ -118,12 +119,114 @@ export class Painter {
       return Math.abs(pos.x-at.x)<(u.champ?38:u.building?51:23)&&at.y>pos.y-h-7&&at.y<pos.y+(u.building?25:12)
     })
   }
+  private warning(g:Match){
+    const w=g.threat!
+    const c=this.c, u=g.rival, p=this.screen(u), end=this.screen(w.target)
+    const progress=1-w.time/w.total
+    const ready=g.beat&&g.counterReady&&!g.player.dead
+    const color=ready?gold:red
+    // Draw in lane coordinates so a diagonal strike keeps its true width.
+    c.save()
+    c.transform(1,-slope,1,slope,p.x,p.y)
+    c.rotate(Math.atan2(w.target.y-u.y,w.target.x-u.x))
+    const length=dist(u,w.target), radius=w.trail||w.radius
+    c.beginPath()
+    if(w.trail){
+      c.arc(0,0,radius,pi/2,pi*1.5)
+      c.arc(length,0,radius,-pi/2,pi/2)
+    }else c.arc(length,0,radius,0,2*pi)
+    c.closePath()
+    c.fillStyle='#f71a403b';c.fill()
+    c.lineWidth=5;c.strokeStyle='#210925cd';c.stroke()
+    c.lineWidth=2.5;c.strokeStyle='#ff645e';c.stroke()
+    c.clip()
+    c.lineWidth=3;c.strokeStyle='#ff7f693b'
+    c.beginPath()
+    for(let i=-radius*2;i<length+radius*2;i+=19){
+      c.moveTo(i-radius*.35,-radius);c.lineTo(i+radius*.35,radius)
+    }
+    c.stroke()
+    c.fillStyle='#fe293427'
+    if(w.trail)c.fillRect(-radius,-radius,(length+radius*2)*progress,2*radius)
+    else{
+      c.beginPath();c.arc(length,0,progress*radius,0,2*pi);c.fill()
+    }
+    c.restore()
+    if(length>0){
+      const n=dir(p,end)
+      for(let i=0;i<3;i++){
+        const v=offset(p,n,dist(p,end)*((i+progress*3)%3)/3)
+        diamond(c,v.x,v.y,5,'#ff8166')
+        diamond(c,v.x,v.y,2,'#fff0c4')
+      }
+    }
+    const y=Math.max(40,p.y-156)
+    const x=clamp(p.x,95,2*this.cx-95)
+    if(p.x>-40&&p.x<this.cx*2+40){
+      rect(c,x-52,y-5,104,10,'#12091d')
+      rect(c,x-50,y-3,100*(1-progress),6,color)
+      label(c,ready?'COUNTER!':u.spells[w.id].name,x,y-18,ready?26:21,color)
+    }
+    for(let i=0;i<9;i++){
+      const a=i*2*pi/9+progress*2, r=75-progress*44
+      const x=p.x+r*Math.cos(a), y=p.y-37+r*.73*Math.sin(a)
+      diamond(c,x,y,5,color)
+      diamond(c,x,y,2,'#fff5d2')
+    }
+  }
+  private aura(u:Unit,p:Point){
+    const c=this.c, t=this.t
+    if(u.rally>0){
+      ellipse(c,p,27,13,cyan,2)
+      for(let i=0;i<3;i++){
+        const a=t*3+i*2*pi/3
+        diamond(c,p.x+Math.cos(a)*26,p.y+Math.sin(a)*12,4,'#ecffff')
+      }
+    }
+    if(u.hero===2&&u.shield>0){
+      for(let i=0;i<12;i++){
+        const a=t*1.7+i*pi/6
+        const x=p.x+51*Math.cos(a),y=p.y+23*Math.sin(a)-14
+        diamond(c,x,y,8,'#326637')
+        diamond(c,x,y-3,6,'#beff45')
+        diamond(c,x,y-5,3,'#ffffbb')
+      }
+    }
+    if(u.hero===1&&u.dash){
+      const n=dir(u,u.dash.dest,u.face)
+      for(const sign of [-1,1]){
+        const side=offset(u,{x:n.y,y:-n.x},sign*21)
+        const head=this.screen(side,21),tail=this.screen(offset(side,n,-83),21)
+        line(c,head,tail,'#fe314a75',9)
+        line(c,head,tail,'#ffcf9b',3)
+        glow(c,head.x,head.y,25,red)
+      }
+    }
+    if(u.cast?.id===0&&u.hero===0){
+      const n=dir(u,u.cast.target)
+      const charge=1-u.cast.time/u.cast.total
+      for(const sign of [-1,1]){
+        const side=offset(u,{x:n.y,y:-n.x},sign*29)
+        const end=this.screen(offset(side,n,430),6)
+        line(c,this.screen(side,6),end,'#ffe08d85')
+      }
+      glow(c,p.x,p.y-48,38+charge*42,gold,.65)
+    }
+  }
   draw(g:Match,dt:number,paused:boolean){
     if(!paused){
       this.t+=dt
       const x=g.player.x
       const margin=Math.min(208,this.cx*.32)
-      const goal=clamp(Math.sign(x)*Math.max(0,Math.abs(x)-margin)*1.19,-770,770)
+      let goal=clamp(Math.sign(x)*Math.max(0,Math.abs(x)-margin)*1.19,-770,770)
+      if(this.cx<410){
+        // Frame the duel in portrait, keeping the player inside the safe margin
+        // when the rival runs all the way back to base.
+        const playerX=x+g.player.y, rivalX=g.rival.x+g.rival.y
+        const lead=Math.min(this.cx-80,190)
+        const center=g.rival.dead?playerX:(playerX+rivalX)/2
+        goal=clamp(clamp(center,playerX-lead,playerX+lead),-770,770)
+      }
       const delta=this.camera-goal
       const a=this.speed+9*delta,decay=Math.exp(-9*dt)
       this.camera=goal+(delta+a*dt)*decay
@@ -134,9 +237,11 @@ export class Painter {
     this.focus=this.camera+shake*Math.cos(159*t)
     this.world.draw(g,paused?0:dt,t,this.focus)
     c.clearRect(0,0,this.cx*2,this.cy*2)
+    if(g.threat)this.warning(g)
     for(const u of g.units){
       if(u.dead)continue
       const p=this.screen(u)
+      if(u.champ||u.rally>0)this.aura(u,p)
       if(u.building&&(this.hover===u||u.focus===g.player)&&!g.protected(u)){
         c.save();c.setLineDash([8,7]);ellipse(c,p,u.range*1.414,u.range*.766,tint(u.team)+'bf',2);c.restore()
         if(u.focus===g.player)line(c,this.screen(u,88),this.screen(g.player,32),'#ff463745')
@@ -203,7 +308,10 @@ export class Painter {
     rect(c,x-2,y-2,w+4,h+(hero?10:4),'#040715')
     rect(c,x,y,w,h,'#381d37')
     const fill=Math.ceil(w*u.hp/u.maxHP)
-    rect(c,x,y,fill,h,color)
+    const lastHit=!hero&&!building&&u.team===-1&&u.hp<=Math.round(g.player.ad*100/(100+u.armor))
+    rect(c,x,y,fill,h,lastHit?gold:color)
+    if(lastHit)diamond(c,x+w+7,y+2,5,gold)
+    if(u.rally>0&&u.shield>0)rect(c,x,y+h+1,w*u.shield/105,3,'#c2ffff')
     rect(c,x,y,fill,2,'#ffffff73')
     rect(c,x,y+h-2,fill,2,'#02071f50')
     if(hero||building)for(let i=1;i<10;i++)rect(c,x+w*i/10,y,1,h,'#0c10277a')
@@ -219,6 +327,50 @@ export class Painter {
     c.save();c.globalAlpha=Math.min(1,a*2)
     const p=this.screen(e.p),q=this.screen(e.q), r=e.size
     switch(e.kind){
+      case 'rally':case 'counter': {
+        const counter=e.kind==='counter'
+        const spread=1-a**4, radius=spread*r*Math.SQRT2
+        ellipse(c,p,radius,radius*slope,color+'19')
+        ellipse(c,p,radius,radius*slope,color,3)
+        // Twin rows of interlocking songket diamonds open on the downbeat.
+        for(let i=0;i<32;i++){
+          const angle=i*pi/16+k*.32
+          const n={x:Math.cos(angle),y:slope*Math.sin(angle)}
+          const center=offset(p,n,radius)
+          const short=offset(p,n,radius*(.9-seeds[i]*.07))
+          const size=round((i%2?8:15)*a)+1
+          diamond(c,center.x,center.y,size,color)
+          diamond(c,center.x,center.y,size-3,'#122445')
+          diamond(c,center.x,center.y,size-6,'#fffad1')
+          dot(c,short,'#fffad1',4)
+        }
+        if(counter){
+          p.y-=40;q.y-=40
+          glow(c,q.x,q.y,140,color,a*.95)
+          line(c,p,q,'#ffb31c6b',round(a*23)+1)
+          line(c,p,q,'#fffbde',round(a*6)+1)
+          for(let i=0;i<12;i++){
+            const theta=i*pi/6+.26, n={x:Math.cos(theta),y:Math.sin(theta)}
+            line(c,offset(q,n,spread*45),offset(q,n,spread*(90+seeds[i]*50)),i%2?gold:'#fffde3',round(5*a)+1)
+          }
+        }
+        break
+      }
+      case 'finish': {
+        const lift=1-a**3
+        glow(c,p.x,p.y-50,r,color,a,205)
+        for(let i=-4;i<=4;i++){
+          const x=p.x+i*9*a
+          const h=lift*(320-Math.abs(i)*38)
+          rect(c,x,p.y-h,Math.ceil(10*a),h,i===0?'#fffce7':color+'85')
+        }
+        for(let i=0;i<24;i++){
+          const x=p.x+(seeds[i]-.5)*lift*185
+          const y=p.y-k*(seeds[i+3]*250+72)
+          diamond(c,x,y,6,color);diamond(c,x,y,3,'#fffce4')
+        }
+        break
+      }
       case 'move':case 'target':
         ellipse(c,p,r*(.34+a),r*(.34+a)*.5,color,2)
         for(let i=0;i<4;i++){
@@ -240,7 +392,7 @@ export class Painter {
             ellipse(c,pos,size,size,'#fffed8',2)
           }else dot(c,pos,color,3)
         }
-        if(e.kind==='level')label(c,'LEVEL UP!',p.x,p.y-125-k*25,27,gold)
+        if(e.kind==='level')label(c,'LEVEL UP!',p.x,p.y-195-k*25,27,gold)
         break
       }
       case 'burst':
@@ -277,7 +429,12 @@ export class Painter {
           line(c,p,q,'#fffbee',round(6*a)+1)
           for(let i=0;i<23;i++){
             const pos={x:p.x+(q.x-p.x)*i/22,y:p.y+(q.y-p.y)*i/22}
-            if(beam)glow(c,pos.x,pos.y,49,color,.27)
+            if(beam){
+              glow(c,pos.x,pos.y,49,color,.27)
+              const twist=Math.sin(i*.67-k*9)*23*a
+              rect(c,pos.x-5,pos.y+twist,11,5,'#fff5c8')
+              rect(c,pos.x-4,pos.y-twist,9,6,'#ff993b')
+            }
             pos.y+=k*(seeds[i]-.5)*88;dot(c,pos,color,3)
           }
         }else{
@@ -291,7 +448,7 @@ export class Painter {
         }
         break
       }
-      case 'hit':label(c,e.label,p.x+18,p.y-r-32*k,23,color);break
+      case 'hit':label(c,e.label,p.x+10,p.y-r-32*k,23,color);break
     }
     c.restore()
   }

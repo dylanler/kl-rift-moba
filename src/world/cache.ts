@@ -68,9 +68,13 @@ export class CachedWorld {
       }else{
         if(u.dash&&u.hero===2)c.translate(0,-60*Math.sin(Math.PI*u.dash.time/u.dash.duration))
         c.scale(u.champ?u.face:u.face*u.team,1)
-        c.rotate(u.stun>0?.14*Math.sin(t*15):-u.hurt)
+        const windup=u===g.rival?g.threat:undefined
+        const tension=windup?1-windup.time/windup.total:0
+        const strike=u.champ?Math.sin(Math.PI*u.pose/.22):0
+        c.rotate(u.stun>0?.14*Math.sin(t*15):-u.hurt-tension*.2+strike*.12)
+        c.scale(1+tension*.1,1-tension*.12+strike*.05)
         const col=u.champ?u.hero:(u.kind==='caster'?5:3)+(u.team===-1?1:0)
-        const f=u.cast?15:u.pose>0?12+Math.round(Math.sin(Math.PI*u.pose/.22)*2):
+        const f=u.cast||windup?15:u.pose>0?12+Math.round(Math.sin(Math.PI*u.pose/.22)*2):
           u.moving?4+Math.floor(t*15+u.id)%8:Math.floor(t*1.68+u.id)%4
         c.drawImage(people,240*col,240*f,240,240,-80,-126,160,160)
       }

@@ -2,12 +2,25 @@ import { heroes, items, clamp, dir, dist, offset, end, bound, cyan, gold, red, g
 import type { Sound } from './sound'
 
 type Kind = 'hero' | 'soldier' | 'caster' | 'tower' | 'core'
-type Effect = 'burst'|'ring'|'wave'|'blink'|'slash'|'crack'|'beam'|'foam'|'hit'|'level'|'move'|'target'|'heal'
+type Effect = 'burst'|'ring'|'wave'|'blink'|'slash'|'crack'|'beam'|'foam'|'hit'|'level'|'move'|'target'|'heal'|'rally'|'counter'|'finish'
 export interface FX { kind:Effect; p:Point; q:Point; color:string; size:number; age:number; duration:number; label:string }
 interface Shot { from:Unit; to:Unit; p:Point; height:number; damage:number; color:string; speed:number }
 interface Cast { id:number; target:Point; time:number; total:number }
 interface Dash { dest:Point; duration:number; time:number; id:number; hit:Set<Unit> }
 interface Wave { from:Unit; x:number; sign:number; hit:Set<Unit>; distance:number }
+interface Threat extends Cast { radius:number; trail:number }
+const beatRange=330
+const counterWindow=.43
+const bufferTime=.16
+// Shared between warning footprints and damage resolution. Trails hit along
+// a segment, while radius hits at the end of a dash (or under the caster).
+const slash={range:164,trail:61,radius:0}
+const drift={range:190,trail:60,radius:0}
+const crash={range:330,trail:0,radius:140}
+const smash={range:238,trail:58,radius:0}
+const slam={range:158,trail:0,radius:115}
+const cataclysm={range:0,trail:0,radius:214}
+const openingWave=11, waveInterval=13
 export class Unit implements Point {
   hp=0; maxHP=0; mp=0; maxMP=0; ad=0; ap=0; armor=0; mr=0; as=1; ms=0; range=0
   regen=0; mpRegen=0
@@ -16,7 +29,7 @@ export class Unit implements Point {
   cds=Array<number>(6).fill(0)
   cast?:Cast; dash?:Dash
   target?:Unit; force?:Unit; walk?:Point; focus?:Unit
-  stun=0; haste=0; shield=0; shieldTime=0; recast=0; invincible=0
+  stun=0; haste=0; shield=0; shieldTime=0; recast=0; invincible=0; rally=0
   atk=0; lastHit=0; hurt=0; respawn=0; pose=0; moving=false; retreat=false; face:number; aggro=0; id=0
   constructor(public kind:Kind, public team:Team, public x:number,public y:number, hero=0) {
     this.face=team
@@ -64,7 +77,13 @@ export class Match {
   player:Unit; rival:Unit
   units:Unit[]=[]; shots:Shot[]=[]; effects:FX[]=[]; waves:Wave[]=[]
   input=new Set<string>()
-  elapsed=0; nextWave=11; nextAI=1.8; started=false; winner=0; tick=0
+  elapsed=0; nextWave=openingWave; nextAI=1.8; started=false; winner=0; tick=0
+  beat=true
+  impact=0
+  threat?:Threat
+  private queued?:{id:number; target:Point; until:number}
+  private bufferedCounter=false
+  private rewardBurst?:{effect:FX; amount:number}
   notice=''; noticeColor=gold; noticeTime=0; shake=0; private sequence=0
   constructor(hero:number,public sound:Sound){
     this.player=this.add(new Unit('hero',1,-207,4,hero))
@@ -77,6 +96,7 @@ export class Match {
   }
   add(u:Unit){u.id=this.sequence++; this.units.push(u); return u}
   spawnWave(initial=false){
+    this.beat=true
     for(const side of [1,-1] as Team[]){
       const x = initial ? 42 : end-90
       for(const [i,y] of [-44,40,0].entries()){
@@ -86,13 +106,90 @@ export class Match {
     }
   }
   tower(side:Team){return this.units.find(u=>u.kind==='tower'&&u.team===side)!}
+  get waveProgress(){
+    const interval=this.nextWave===openingWave?openingWave:waveInterval
+    return 1-(this.nextWave-this.elapsed)/interval
+  }
+  get inDuel(){
+    return !!this.threat&&dist(this.player,this.rival)<=beatRange
+  }
+  get counterReady(){
+    return this.inDuel&&this.threat!.time<=counterWindow+bufferTime
+  }
+  rallyTargets(){
+    return this.units.filter(u=>u.team===1&&!u.champ&&!u.building&&!u.dead&&dist(this.player,u)<=beatRange)
+  }
+  release(){
+    this.input.clear()
+    this.queued=undefined
+    this.bufferedCounter=false
+  }
+  drum(){
+    const p=this.player, r=this.rival
+    if(!this.beat||p.dead||this.winner||p.stun>0)return
+    if(this.inDuel){
+      if(!this.counterReady){
+        this.message('Wait for gold',gold,.35)
+        return
+      }
+      if(this.threat!.time>counterWindow){
+        this.bufferedCounter=true
+        return
+      }
+      const id=this.threat!.id
+      r.cds[id]=r.spells[id].cd
+      this.cancelThreat()
+      if(p.cast?.id===6)p.cast=undefined
+      this.beat=false
+      this.fx('counter',p,gold,beatRange,.7,r)
+      this.shake=6
+      this.impact=.12
+      const hp=p.hp
+      p.hp=Math.min(p.maxHP,hp+120+(p.maxHP-hp)*.24)
+      if(p.hp-hp>=1)this.fx('hit',p,green,181,.95,p,'+'+Math.round(p.hp-hp))
+      this.message('BALAS!  •  Counter',gold,1.15)
+      this.sound.play('counter')
+      this.sound.payoff()
+      this.damage(p,r,105+12*p.lvl,true,1)
+      return
+    }
+    const allies=this.rallyTargets()
+    if(!allies.length){
+      this.message('Move closer to your wave',cyan,.85)
+      return
+    }
+    this.started=true
+    if(p.cast?.id===6)p.cast=undefined
+    this.beat=false
+    this.fx('rally',p,cyan,beatRange,.72)
+    for(const u of allies){
+      u.shieldTime=u.rally=6
+      u.shield=105
+      this.fx('ring',u,cyan,36,.48)
+    }
+    this.message('MAJU!  •  '+allies.length+' rallied',cyan,1.2)
+    this.sound.play('rally')
+  }
   protected(u:Unit){return u.kind==='core'&&!this.tower(u.team).dead}
   enemies(u:Unit){return this.units.filter(e=>e.team!==u.team&&!e.dead&&!this.protected(e))}
   message(msg:string,color=gold, duration=1.55){
     this.notice=msg;this.noticeTime=duration;this.noticeColor=color
   }
   fx(kind:Effect,p:Point,color:string,size:number,duration:number,q:Point=p,label=''){
-    this.effects.push({kind,p:point(p),q:point(q),color,size,duration,age:0,label})
+    const effect={kind,p:point(p),q:point(q),color,size,duration,age:0,label}
+    this.effects.push(effect)
+    return effect
+  }
+  private showReward(u:Unit,reward:number){
+    // One coin sound and one total when a piercing skill clears an entire wave.
+    if(this.rewardBurst?.effect.age===0){
+      this.rewardBurst.amount+=reward
+      this.rewardBurst.effect.label='+RM '+this.rewardBurst.amount
+      return
+    }
+    const effect=this.fx('hit',u,gold,125,1.12,u,'+RM '+reward)
+    this.rewardBurst={effect,amount:reward}
+    this.sound.play('gold')
   }
   buy(index:number){
     const p=this.player
@@ -115,6 +212,7 @@ export class Match {
     const u=this.player
     if(u.dead||this.winner)return
     this.started=true
+    this.queued=undefined
     if(u.cast?.id===6)u.cast=undefined
     if(t&&this.protected(t)){this.message('Destroy the turret first',red);return}
     u.force=t; u.walk=t?undefined:limit(p)
@@ -125,6 +223,7 @@ export class Match {
     const p=this.player
     if(p.dead||p.stun>0||p.dash||p.cast||this.winner)return
     this.started=true;p.walk=p.force=undefined
+    this.queued=undefined
     p.cast={id:6,target:{x:-end,y:0},time:3,total:3}
     this.sound.play('recall')
   }
@@ -132,8 +231,17 @@ export class Match {
     if(u.dead||this.winner)return
     const player=u===this.player, skill=u.spells[i]
     if(u.cast?.id===6)u.cast=undefined
-    if(u.stun>0||u.dash||u.cast)return
     const again=i===1&&u.recast>0
+    // Keep only the last intent, with the cursor position at key-down.
+    if(player){
+      this.queued=undefined
+      const wait=Math.max(u.stun,u.dash?.time||0,u.cast?.time||0,again?0:u.cds[i])
+      if(wait>0&&wait<=bufferTime&&(again||u.mp>=skill.mana)){
+        this.queued={id:i,target:point(target),until:this.elapsed+bufferTime+1/60}
+        return
+      }
+    }
+    if(u.stun>0||u.dash||u.cast)return
     if(!again&&(u.cds[i]>0||u.mp<skill.mana)){
       if(player)this.message(u.cds[i]>0?'On cooldown':'Need more mana',cyan,.72)
       return
@@ -163,14 +271,14 @@ export class Match {
       if(i===1)this.area(u,140,110+u.ap*.7,1.5,'foam',cyan)
       if(i===3)this.waves.push({from:u,x:u.x,sign:Math.sign(n.x)||u.team,hit:new Set(),distance:0})
     } else if(u.hero===1){
-      if(i===0)this.line(u,n,164,61,95+u.ad*1.35,'slash',red)
-      if(i===2){dash(190,.24);u.haste=2}
-      if(i===3){dash(330,.37);u.invincible=.42}
+      if(i===0)this.line(u,n,slash.range,slash.trail,95+u.ad*1.35,'slash',red)
+      if(i===2){dash(drift.range,.24);u.haste=2}
+      if(i===3){dash(crash.range,.37);u.invincible=.42}
     } else {
-      if(i===0)this.line(u,n,238,58,90+u.ad*1.3,'crack','#ff9829')
+      if(i===0)this.line(u,n,smash.range,smash.trail,90+u.ad*1.3,'crack','#ff9829')
       if(i===1){u.shieldTime=4;u.shield=280;this.fx('ring',u,green,80,.48)}
-      if(i===2)dash(158,.3)
-      if(i===3)this.area(u,214,300+u.ad*1.6,2,'crack','#c7ff3d')
+      if(i===2)dash(slam.range,.3)
+      if(i===3)this.area(u,cataclysm.radius,300+u.ad*1.6,2,'crack','#c7ff3d')
     }
   }
   private blink(u:Unit,p:Point,color:string){
@@ -201,9 +309,10 @@ export class Match {
     if(u.shield>0){
       const absorb=Math.min(u.shield,val)
       u.shield-=absorb;val-=absorb
-      if(reflect&&!spell&&!from.building)this.damage(u,from,raw*.35,true,0,false)
+      if(u.champ&&reflect&&!spell&&!from.building)this.damage(u,from,raw*.35,true,0,false)
     }
     if(!u.building)u.stun=Math.max(u.stun,stun)
+    if(u===this.rival&&u.stun>0)this.cancelThreat()
     if(u.cast&&(u.cast.id===6||u.stun>0)){
       if(u===this.player)this.message('Interrupted',red,.8)
       u.cast=undefined
@@ -211,13 +320,21 @@ export class Match {
     u.hp=Math.max(u.hp-val,0);u.hurt=.14
     if(from===this.player)u.lastHit=4
     if(u.champ&&from.champ)from.aggro=2.3
-    if(val>0&&(from.champ||u.champ||u.building))this.fx('hit',u,u.team===1?red:spell?gold:'#fff9ee',u.building?103:u.champ?82:49,.72,u,String(val))
+    if(val>0&&(from.champ||from.building||u.building)){
+      const at=u.champ?{x:u.x-32*u.team,y:u.y-32*u.team}:u
+      this.fx('hit',at,u.team===1?red:spell?gold:'#fff9ee',u.building?103:u.champ?67:49,.72,u,String(val))
+    }
     this.fx('burst',u,spell?gold:tint(from.team),18,.24)
     if(!u.dead) {if(from.champ||u.champ)this.sound.play('hit');return}
     this.fx('burst',u,tint(u.team),u.building?140:56,.65)
     const killer=u.team===1?this.rival:this.player
     const last=from===killer
     if(u.champ){
+      if(u===this.rival)this.cancelThreat()
+      else this.release()
+      this.fx('finish',u,tint(killer.team),105,.87)
+      this.shake=6
+      this.impact=.17
       u.respawn=6+u.lvl
       u.streak=0;u.deaths++
       u.dash=u.cast=u.walk=u.force=undefined
@@ -226,7 +343,8 @@ export class Match {
       if(killer===this.player){
         killer.streak++
         const line=['MANTAP!','PADU!','SAVAGE LAH!'][Math.min(2,killer.streak-1)]
-        this.message(line,gold,2.4);this.sound.streak(killer.streak)
+        this.message(line,gold,2.4);this.sound.play('level')
+        if(last||u.lastHit>0)this.sound.payoff()
       }else{this.message('You were slain',red,1.8);this.sound.play('down')}
     }else if(u.building){
       this.shake=7
@@ -237,12 +355,13 @@ export class Match {
         this.message(u.team===1?'Allied turret lost':'Enemy turret destroyed!',tint(killer.team),2)
         this.sound.play('ult')
       }
-    }else if(last)killer.cs++
+    }else if(last){
+      killer.cs++
+      if(killer===this.player&&killer.cs===2)this.sound.payoff()
+    }
     const reward=u.champ?250:u.building?170:last?48:0
     killer.gold+=reward
-    if(reward&&killer===this.player){
-      this.fx('hit',u,gold,125,1.12,u,'+RM '+reward);this.sound.play('gold')
-    }
+    if(reward&&killer===this.player)this.showReward(u,reward)
     if(killer.lvl<12){
       killer.xp+=u.champ?100:u.building?75:last?40:26
       if(killer.xp>=killer.needXP){
@@ -257,7 +376,7 @@ export class Match {
     }
   }
   private move(u:Unit,p:Point,dt:number){
-    const n=dir(u,p),speed=u.ms*.335*(u.haste>0?1.65:1)
+    const n=dir(u,p),speed=u.ms*.335*(u.haste>0||u.rally>0?1.65:1)
     const dest=limit(offset(u,n,Math.min(speed*dt,dist(u,p))))
     if(dist(dest,u)>.01){
       u.moving=true;u.face=dest.x+dest.y>u.x+u.y?1:-1
@@ -267,15 +386,31 @@ export class Match {
   private attack(u:Unit,target:Unit){
     if(u.atk>0||target.dead)return
     u.atk=1/u.as;u.pose=.22
+    const damage=u.ad*(u.rally>0?1.4:1)
     u.face=target.x+target.y>u.x+u.y?1:-1
     if(u.range<=75){
       this.fx('slash',u,tint(u.team),23,.2,target)
-      this.damage(u,target,u.ad)
+      this.damage(u,target,damage)
     } else {
       const color=u.champ?heroes[u.hero].color:tint(u.team)
-      this.shots.push({from:u,to:target,height:u.building?104:u.champ?49:28,p:point(u),damage:u.ad,color,speed:u.building?355:435})
+      this.shots.push({from:u,to:target,height:u.building?104:u.champ?49:28,p:point(u),damage,color,speed:u.building?355:435})
       if(u.champ||u.building)this.sound.play('bolt')
     }
+  }
+  private cancelThreat(){
+    this.threat=undefined
+    this.bufferedCounter=false
+  }
+  private windup(u:Unit,id:number,enemy:Unit){
+    const total=id===3?1.16:.86
+    const n=dir(u,enemy,u.team)
+    // Lock aim now. Dashes end at the indicated landing point even if the target moves.
+    const skills=u.hero===2?[smash,null,slam,cataclysm]:[slash,null,drift,crash]
+    const {range,radius,trail}=skills[id]!
+    const target=id===0?offset(u,n,range):limit(offset(u,n,Math.min(dist(u,enemy),range)))
+    u.face=n.x+n.y>0?1:-1
+    this.threat={id,target,time:total,total,radius,trail}
+    this.sound.play('warning')
   }
   private bot(u:Unit,dt:number,targets:Unit[]){
     const p=this.player, tower=this.tower(1)
@@ -294,7 +429,8 @@ export class Match {
       const choice=[...(this.elapsed>14&&enemy.champ&&gap<163?[3]:[]),...(gap<140?[0]:[]),...(gap>90?[2]:[]),...(u.hero===2?[1]:[])]
       const spell=choice.find(i=>u.cds[i]<=0&&u.mp>=u.spells[i].mana)
       if(spell!==undefined){
-        this.use(u,spell,enemy)
+        if(spell===1)this.use(u,spell,enemy)
+        else this.windup(u,spell,enemy)
         this.nextAI=this.elapsed+2.65
         return
       }
@@ -307,19 +443,35 @@ export class Match {
     if(u.dead){
       if(u.champ&&(u.respawn-=dt)<=0){
         u.hp=u.maxHP;u.mp=u.maxMP;u.x=-u.team*(end-65);u.y=0;u.invincible=2
-        u.stun=u.shield=0;u.cds.fill(0);u.retreat=false
+        u.stun=u.shield=u.recast=u.aggro=u.haste=0;u.cds.fill(0);u.retreat=false
+        if(u===this.player)this.beat=true
         this.fx('level',u,cyan,70,1)
       }
       return
     }
-    for(const k of ['atk','hurt','haste','shieldTime','stun','invincible','recast','pose','lastHit','aggro'] as const)if(u[k]>0)u[k]=Math.max(0,u[k]-dt)
+    for(const k of ['atk','hurt','haste','shieldTime','stun','invincible','recast','pose','lastHit','aggro','rally'] as const)if(u[k]>0)u[k]=Math.max(0,u[k]-dt)
+    if(u.shieldTime<=0)u.shield=0
     if(u.champ){
       const base=u.x*u.team< -end+120
       u.hp=Math.min(u.maxHP,u.hp+dt*(u.regen+(base?u.maxHP*.27:0)))
       u.mp=Math.min(u.maxMP,u.mp+dt*(u.mpRegen+(base?u.maxMP*.38:0)))
       u.gold+=dt*3
       for(let i=0;i<6;i++)u.cds[i]=Math.max(0,u.cds[i]-dt)
-      if(u.shieldTime<=0)u.shield=0
+      if(u===this.rival&&this.threat){
+        const threat=this.threat
+        const ready=this.counterReady
+        threat.time-=dt
+        if(!ready&&this.counterReady&&this.beat&&!this.player.dead)this.sound.play('ready')
+        if(this.bufferedCounter&&threat.time<=counterWindow){
+          this.bufferedCounter=false
+          if(this.inDuel)this.drum()
+        }
+        if(threat.time<=0){
+          this.cancelThreat()
+          this.use(u,threat.id,threat.target)
+        }
+        return
+      }
       if(u.cast?.id===6&&this.input.size)u.cast=undefined
       if(u.cast){
         const cast=u.cast
@@ -340,11 +492,11 @@ export class Match {
         const f=Math.min(1,dt/d.time)
         u.x+=(d.dest.x-u.x)*f;u.y+=(d.dest.y-u.y)*f
         if(u.hero===1&&d.id===2)for(const e of this.enemies(u)){
-          if(!d.hit.has(e)&&dist(e,u)<60+e.radius){d.hit.add(e);this.damage(u,e,100+.9*u.ad,true)}
+          if(!d.hit.has(e)&&dist(e,u)<drift.trail+e.radius){d.hit.add(e);this.damage(u,e,100+.9*u.ad,true)}
         }
         if((d.time-=dt)<=0){
-          if(d.id===3)this.area(u,140,320+u.ad*1.6,1.2,'crack',red)
-          if(u.hero===2)this.area(u,115,90+u.ad*.85,1,'crack','#ff9e38')
+          if(d.id===3)this.area(u,crash.radius,320+u.ad*1.6,1.2,'crack',red)
+          if(u.hero===2)this.area(u,slam.radius,90+u.ad*.85,1,'crack','#ff9e38')
           u.dash=undefined
         }
         return
@@ -389,10 +541,10 @@ export class Match {
     if(!this.started||this.winner)return
     this.tick++;this.elapsed+=dt
     this.noticeTime-=dt;this.shake=Math.max(0,this.shake-13*dt)
-    if(this.elapsed>=this.nextWave){this.spawnWave();this.nextWave+=13}
+    if(this.elapsed>=this.nextWave){this.spawnWave();this.nextWave+=waveInterval}
     for(const u of this.units)this.act(u,dt)
     for(const a of this.units){
-      if(a.dead||a.building||a.dash)continue
+      if(a.dead||a.building||a.dash||(a===this.rival&&this.threat))continue
       for(const b of this.units){
         if(b===a||b.dead||b.building)continue
         const d=dist(a,b), r=(a.radius+b.radius)*1.27
@@ -419,6 +571,11 @@ export class Match {
       return w.distance<700&&Math.abs(w.x)<end+70
     })
     this.units=this.units.filter(u=>!u.dead||u.champ||u.building)
+    const queued=this.queued, p=this.player
+    if(queued){
+      if(this.elapsed>queued.until)this.queued=undefined
+      else if(!p.cast&&!p.dash&&!p.stun&&(!p.cds[queued.id]||(queued.id===1&&p.recast>0)))this.use(p,queued.id,queued.target)
+    }
     this.effects=this.effects.filter(e=>(e.age+=dt)<e.duration)
   }
 }
