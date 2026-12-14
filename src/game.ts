@@ -390,7 +390,7 @@ export class Match {
       if(!last&&u.lastHit>0)killer.assists++
       if(killer===this.player){
         killer.streak++
-        const line=['MANTAP!','PADU!','SAVAGE LAH!'][Math.min(2,killer.streak-1)]
+        const line=['NICE!','ON FIRE!','UNSTOPPABLE!'][Math.min(2,killer.streak-1)]
         this.message(line,gold,2.4);this.sound.play('level')
         if(last||u.lastHit>0)this.sound.payoff()
       }else{this.message('You were slain',red,1.8);this.sound.play('down')}
